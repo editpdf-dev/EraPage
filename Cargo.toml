@@ -44,3 +44,8 @@ installMode = "currentUser"
 languages = ["Spanish", "English"]
 installerIcon = "icons/icon.ico"
 compression = "lzma"
+# Plantilla NSIS propia: pantalla de carga con el banner (ver instalador/installer.nsi).
+template = "instalador/installer.nsi"
+# Imagenes de marca (se generan con instalador/generar_imagenes.py).
+headerImage = "instalador/cabecera.bmp"
+sidebarImage = "instalador/lateral.bmp"
