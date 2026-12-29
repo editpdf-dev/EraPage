@@ -39,6 +39,8 @@ EraPage funciona en Windows de 64 bits (Windows 10 u 11). No hace falta instalar
 5. **Termina.** Marca «Crear acceso directo en el escritorio» si quieres un acceso directo. Pulsa «Finalizar»; si dejas marcada la casilla para abrir la app, EraPage se inicia en ese momento.
 6. **Abre EraPage cuando quieras** desde el acceso directo del escritorio, el menú Inicio o la búsqueda de Windows.
 
+> ⚠️ **Aviso de Windows Defender.** Algunos equipos muestran «Amenaza encontrada» (por ejemplo `Trojan:Win32/Wacatac.C!ml`) al abrir el instalador. Es un falso positivo: el instalador no está firmado y Defender lo marca por error; la app no contiene malware. Para instalar, abre **Seguridad de Windows → Protección contra virus y amenazas → Historial de protección**, abre la alerta, pulsa **Acciones → Permitir en el dispositivo** y vuelve a abrir el instalador. Si ya está en cuarentena, pulsa primero **Restaurar**.
+
 ### 🔁 Actualizar
 
 Puedes actualizar EraPage desde la propia app, sin descargar ni instalar nada a mano. La app busca la versión nueva en GitHub, la descarga, la instala y se vuelve a abrir.
@@ -95,6 +97,8 @@ EraPage runs on 64-bit Windows (Windows 10 or 11). You do not need Rust or any o
 4. **Follow the wizard:** Next, install folder, Start menu folder, Install. It installs for the current user only and does not ask for administrator rights.
 5. **Finish.** Tick «Crear acceso directo en el escritorio» for a desktop shortcut, then click Finish. Leave the run checkbox ticked to open EraPage right away.
 6. **Open EraPage later** from the desktop shortcut or the Start menu.
+
+> ⚠️ **Windows Defender warning.** Some PCs show **Threat found** (for example `Trojan:Win32/Wacatac.C!ml`) when you open the installer. This is a false positive: the installer is not code-signed and Defender flags it by mistake; the app contains no malware. To install, open **Windows Security → Virus & threat protection → Protection history**, open the alert, click **Actions → Allow on device** and open the installer again. If it is already quarantined, click **Restore** first.
 
 ### 🔁 Updating
 
