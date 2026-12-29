@@ -41,19 +41,6 @@ EraPage funciona en Windows de 64 bits (Windows 10 u 11). No hace falta instalar
 
 > ⚠️ **Aviso de Windows Defender.** Algunos equipos muestran «Amenaza encontrada» (por ejemplo `Trojan:Win32/Wacatac.C!ml`) al abrir el instalador. Es un falso positivo: el instalador no está firmado y Defender lo marca por error; la app no contiene malware. Para instalar, abre **Seguridad de Windows → Protección contra virus y amenazas → Historial de protección**, abre la alerta, pulsa **Acciones → Permitir en el dispositivo** y vuelve a abrir el instalador. Si ya está en cuarentena, pulsa primero **Restaurar**.
 
-### 🔁 Actualizar
-
-Puedes actualizar EraPage desde la propia app, sin descargar ni instalar nada a mano. La app busca la versión nueva en GitHub, la descarga, la instala y se vuelve a abrir.
-
-1. **Guarda tu trabajo.** Si tienes un PDF abierto con cambios sin guardar, guárdalo antes (Ctrl+S). La app no instala una actualización si hay cambios pendientes.
-2. **Abre Ajustes.** Pulsa el engranaje de arriba a la derecha o Ctrl+,.
-3. **Pulsa «Buscar actualizaciones»** en la sección «Actualizaciones». Debajo verás la versión que tienes instalada.
-   - Si dice «Ya tienes la última versión.», no hay nada más que hacer.
-   - Si dice «Hay una versión nueva: X», con sus notas, pulsa «Descargar e instalar».
-4. **Espera.** Aparece «Descargando e instalando la actualización…». La app se cierra, el instalador aplica la versión nueva y EraPage se abre de nuevo ya actualizada.
-
-Necesitas conexión a internet para buscar e instalar la actualización. Si prefieres hacerlo a mano, descarga el instalador de la última versión y ábrelo como en la instalación: el instalador reemplaza la versión anterior.
-
 ### 🗑️ Desinstalar
 
 Abre Configuración → Aplicaciones → Aplicaciones instaladas, busca «EraPage» y pulsa «Desinstalar». También puedes ejecutar `uninstall.exe` desde la carpeta de instalación. Tus PDF no se tocan; los ajustes y la lista de recientes quedan en `%APPDATA%\EditPDF`.
@@ -99,19 +86,6 @@ EraPage runs on 64-bit Windows (Windows 10 or 11). You do not need Rust or any o
 6. **Open EraPage later** from the desktop shortcut or the Start menu.
 
 > ⚠️ **Windows Defender warning.** Some PCs show **Threat found** (for example `Trojan:Win32/Wacatac.C!ml`) when you open the installer. This is a false positive: the installer is not code-signed and Defender flags it by mistake; the app contains no malware. To install, open **Windows Security → Virus & threat protection → Protection history**, open the alert, click **Actions → Allow on device** and open the installer again. If it is already quarantined, click **Restore** first.
-
-### 🔁 Updating
-
-You can update EraPage from inside the app; you do not need to download or install anything by hand. The app looks for a new version on GitHub, downloads it, installs it and opens again.
-
-1. **Save your work.** If you have an open PDF with unsaved changes, save it first (Ctrl+S). The app will not install an update while there are pending changes.
-2. **Open Settings.** Click the gear at the top right or press Ctrl+,.
-3. **Click «Buscar actualizaciones»** in the «Actualizaciones» section. Under it you will see the version you have installed.
-   - If it says «Ya tienes la última versión.», you are up to date.
-   - If it says «Hay una versión nueva: X», with its notes, click «Descargar e instalar».
-4. **Wait.** It shows «Descargando e instalando la actualización…». The app closes, the installer applies the new version and EraPage opens again, already updated.
-
-You need an internet connection to find and install the update. To do it by hand, download the installer of the latest version and run it as in the installation: the installer replaces the previous version.
 
 ### 🗑️ Uninstalling
 
