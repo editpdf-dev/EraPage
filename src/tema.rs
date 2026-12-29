@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use eframe::egui::{
     self, Color32, FontData, FontDefinitions, FontFamily, FontId, Shadow, Stroke, TextStyle,
@@ -116,19 +116,58 @@ const PDF_SERIF_NEGRITA: &str = "pdf serif negrita";
 const PDF_MONO: &str = "pdf mono";
 const PDF_MONO_NEGRITA: &str = "pdf mono negrita";
 
+/// Nombre de la familia de una fuente del dispositivo en la vista previa.
+fn nombre_personalizado(indice: u32) -> String {
+    format!("EP personalizada {indice}")
+}
+
 /// Familia para la vista previa del texto editado.
 /// Liberation Sans, Serif y Mono tienen las mismas metricas que Helvetica, Times y Courier,
 /// que son las fuentes con las que se escribe el PDF guardado.
+/// Las fuentes del dispositivo usan su propio archivo, igual que en el PDF.
 pub fn familia_pdf(fuente: Fuente, negrita: bool) -> FontFamily {
     let nombre = match (fuente, negrita) {
-        (Fuente::Sans, false) => PDF_SANS,
-        (Fuente::Sans, true) => PDF_SANS_NEGRITA,
-        (Fuente::Serif, false) => PDF_SERIF,
-        (Fuente::Serif, true) => PDF_SERIF_NEGRITA,
-        (Fuente::Mono, false) => PDF_MONO,
-        (Fuente::Mono, true) => PDF_MONO_NEGRITA,
+        (Fuente::Sans, false) => PDF_SANS.to_owned(),
+        (Fuente::Sans, true) => PDF_SANS_NEGRITA.to_owned(),
+        (Fuente::Serif, false) => PDF_SERIF.to_owned(),
+        (Fuente::Serif, true) => PDF_SERIF_NEGRITA.to_owned(),
+        (Fuente::Mono, false) => PDF_MONO.to_owned(),
+        (Fuente::Mono, true) => PDF_MONO_NEGRITA.to_owned(),
+        (Fuente::Dispositivo(indice), _) => nombre_personalizado(indice),
     };
-    FontFamily::Name(Arc::from(nombre))
+    FontFamily::Name(Arc::from(nombre.as_str()))
+}
+
+/// Fuentes del dispositivo cargadas para la vista previa, por indice.
+static PERSONALIZADAS: Mutex<Vec<(u32, Arc<FontData>)>> = Mutex::new(Vec::new());
+
+/// Agrega una fuente del dispositivo a la vista previa y vuelve a aplicar las fuentes.
+pub fn registrar_fuente(ctx: &egui::Context, indice: u32, bytes: &[u8]) {
+    {
+        let mut lista = match PERSONALIZADAS.lock() {
+            Ok(lista) => lista,
+            Err(error) => error.into_inner(),
+        };
+        if lista.iter().any(|(i, _)| *i == indice) {
+            return;
+        }
+        lista.push((indice, Arc::new(FontData::from_owned(bytes.to_vec()))));
+    }
+    ctx.set_fonts(definiciones());
+}
+
+/// Carga la fuente del dispositivo en la vista previa si aun no estaba.
+pub fn asegurar_fuente(ctx: &egui::Context, indice: u32) {
+    let cargada = match PERSONALIZADAS.lock() {
+        Ok(lista) => lista.iter().any(|(i, _)| *i == indice),
+        Err(error) => error.into_inner().iter().any(|(i, _)| *i == indice),
+    };
+    if cargada {
+        return;
+    }
+    if let Ok(datos) = crate::fuentes::datos(indice) {
+        registrar_fuente(ctx, indice, &datos);
+    }
 }
 
 pub fn familia_media() -> FontFamily {
@@ -139,8 +178,9 @@ pub fn familia_seminegrita() -> FontFamily {
     FontFamily::Name(Arc::from(PLEX_SEMINEGRITA))
 }
 
-/// Carga las fuentes IBM Plex incluidas en el ejecutable.
-pub fn instalar_fuentes(ctx: &egui::Context) {
+/// Arma las fuentes de la interfaz: IBM Plex y Liberation incluidas en el ejecutable,
+/// mas las fuentes del dispositivo ya cargadas para la vista previa.
+fn definiciones() -> FontDefinitions {
     let mut fuentes = FontDefinitions::default();
     let respaldo_prop = fuentes
         .families
@@ -256,7 +296,30 @@ pub fn instalar_fuentes(ctx: &egui::Context) {
         unir(vec!["LiberationMono-Bold", "LiberationMono-Regular"], &respaldo_mono),
     );
 
-    ctx.set_fonts(fuentes);
+    // Fuentes del dispositivo cargadas para la vista previa del texto editado.
+    let respaldo_custom = fuentes
+        .families
+        .get(&FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
+    let cargadas = match PERSONALIZADAS.lock() {
+        Ok(lista) => lista.clone(),
+        Err(error) => error.into_inner().clone(),
+    };
+    for (indice, datos) in cargadas {
+        let clave = nombre_personalizado(indice);
+        fuentes.font_data.insert(clave.clone(), datos);
+        fuentes.families.insert(
+            FontFamily::Name(Arc::from(clave.as_str())),
+            unir(vec![clave.as_str()], &respaldo_custom),
+        );
+    }
+    fuentes
+}
+
+/// Carga las fuentes IBM Plex incluidas en el ejecutable.
+pub fn instalar_fuentes(ctx: &egui::Context) {
+    ctx.set_fonts(definiciones());
 }
 
 /// Duracion de las transiciones de la interfaz, en segundos.

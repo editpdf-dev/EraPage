@@ -9,25 +9,25 @@ pub enum Fuente {
     Sans,
     Serif,
     Mono,
+    /// Fuente del dispositivo (indice en el registro de fuentes).
+    Dispositivo(u32),
 }
 
 impl Fuente {
+    /// Fuentes estandar que no necesitan archivo en el PDF.
     pub const TODAS: [Fuente; 3] = [Fuente::Sans, Fuente::Serif, Fuente::Mono];
 
-    pub fn nombre(self) -> &'static str {
+    pub fn nombre(self) -> String {
         match self {
-            Fuente::Sans => "Sans (tipo Arial)",
-            Fuente::Serif => "Serif (tipo Times)",
-            Fuente::Mono => "Monoespaciada (tipo Courier)",
+            Fuente::Sans => "Sans (tipo Arial)".to_owned(),
+            Fuente::Serif => "Serif (tipo Times)".to_owned(),
+            Fuente::Mono => "Monoespaciada (tipo Courier)".to_owned(),
+            Fuente::Dispositivo(indice) => crate::fuentes::nombre(indice),
         }
     }
 
-    pub fn indice(self) -> u8 {
-        match self {
-            Fuente::Sans => 0,
-            Fuente::Serif => 1,
-            Fuente::Mono => 2,
-        }
+    pub fn es_dispositivo(self) -> bool {
+        matches!(self, Fuente::Dispositivo(_))
     }
 
     /// Nombre base de la fuente estandar en el PDF (no necesita archivo embebido).
@@ -39,6 +39,8 @@ impl Fuente {
             (Fuente::Serif, true) => "Times-Bold",
             (Fuente::Mono, false) => "Courier",
             (Fuente::Mono, true) => "Courier-Bold",
+            (Fuente::Dispositivo(_), false) => "Helvetica",
+            (Fuente::Dispositivo(_), true) => "Helvetica-Bold",
         }
     }
 }

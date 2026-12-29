@@ -10,8 +10,10 @@ use crate::actualizacion::{self, EstadoActualizacion};
 use crate::ajustes::{self, Ajustes, TamanoInterfaz};
 use crate::convertir::{self, FormatoImagen, Hoja};
 use crate::edicion::{Contenido, Editor, Fuente, Herramienta, Imagen, Tapa};
+use crate::fuentes;
 use crate::guardar;
 use crate::iconos;
+use crate::novedades;
 use crate::paginas::{self, PaginaOrigen};
 use crate::recientes;
 use crate::tema::{self, Paleta, Tema};
@@ -62,6 +64,23 @@ pub struct App {
     ventana: Ventana,
     /// Momento del ultimo cambio de ventana, para guardarlo cuando deje de cambiar.
     ventana_cambio: Option<std::time::Instant>,
+    /// Documentos abiertos en segundo plano (pestanas que no son la activa).
+    fondo: Vec<Documento>,
+    /// Identificadores de las pestanas abiertas, en el orden en que se muestran.
+    orden: Vec<u64>,
+    /// Identificador del documento cargado en los campos activos (0 si no hay).
+    id_activo: u64,
+    /// Siguiente identificador de pestana.
+    siguiente_doc: u64,
+    /// Muestra la pantalla de inicio aunque haya un documento abierto de fondo.
+    en_menu: bool,
+    /// Apertura pendiente de confirmar porque hay un documento editado de fondo.
+    aviso_fondo: Option<AccionPendiente>,
+    /// Resultado de la sincronizacion de fuentes del dispositivo en segundo plano
+    /// y si se pidio desde el boton «Sincronizar».
+    fuentes_recibo: Option<(std::sync::mpsc::Receiver<usize>, bool)>,
+    /// Ventana de notas de parches abierta.
+    novedades_abierto: bool,
 }
 
 /// Ventana de herramienta abierta (organizar, convertir, comprimir).
@@ -122,6 +141,7 @@ struct Arrastre {
 #[derive(Clone)]
 enum AccionPendiente {
     CerrarArchivo,
+    CerrarPestana(u64),
     Abrir(PathBuf),
     Salir,
 }
@@ -131,6 +151,29 @@ enum DecisionCambios {
     Guardar,
     Descartar,
     Cancelar,
+}
+
+/// Decision del aviso «Hay un documento editado de fondo».
+#[derive(Clone, Copy)]
+enum DecisionFondo {
+    Guardar,
+    NoGuardar,
+    Cancelar,
+}
+
+/// Documento abierto que no es el activo: sus datos quedan guardados en su pestana.
+struct Documento {
+    id: u64,
+    visor: Visor,
+    editor: Editor,
+    lineas: HashMap<usize, Vec<LineaTexto>>,
+    arrastre: Option<Arrastre>,
+    busqueda: Busqueda,
+    firma_abierta: bool,
+    firma: crate::edicion::Firma,
+    pos_firma: Option<(f32, f32)>,
+    enfocar_texto: bool,
+    aspecto_bloqueado: bool,
 }
 
 /// Estado de la barra de busqueda y de las coincidencias encontradas.
@@ -223,7 +266,16 @@ impl App {
             aviso_texto: String::new(),
             ventana: ventana::cargar(),
             ventana_cambio: None,
+            fondo: Vec::new(),
+            orden: Vec::new(),
+            id_activo: 0,
+            siguiente_doc: 0,
+            en_menu: true,
+            aviso_fondo: None,
+            fuentes_recibo: None,
+            novedades_abierto: false,
         };
+        app.sincronizar_fuentes(&cc.egui_ctx, false);
         if let Some(ruta) = std::env::args_os().nth(1) {
             app.abrir(PathBuf::from(ruta));
         }
@@ -351,10 +403,17 @@ impl App {
 
     /// Ejecuta `accion`, o pide confirmacion si hay cambios sin guardar.
     fn solicitar(&mut self, ctx: &Context, accion: AccionPendiente) {
-        if self.pendiente.is_some() {
+        if self.pendiente.is_some() || self.aviso_fondo.is_some() {
             return;
         }
-        if self.editor.modificado && self.visor.is_some() {
+        let avisar = match &accion {
+            AccionPendiente::Salir => self.hay_cambios(),
+            AccionPendiente::CerrarArchivo => self.visor.is_some() && self.editor.modificado,
+            AccionPendiente::CerrarPestana(id) => self.editado(*id),
+            // Abrir otro PDF no cierra el actual: queda en su pestana.
+            AccionPendiente::Abrir(_) => false,
+        };
+        if avisar {
             self.pendiente = Some(accion);
         } else {
             self.ejecutar(accion, ctx);
@@ -371,7 +430,12 @@ impl App {
 
     fn ejecutar(&mut self, accion: AccionPendiente, ctx: &Context) {
         match accion {
-            AccionPendiente::CerrarArchivo => self.cerrar_archivo(),
+            AccionPendiente::CerrarArchivo => {
+                if self.visor.is_some() {
+                    self.cerrar_pestana_ahora(self.id_activo);
+                }
+            }
+            AccionPendiente::CerrarPestana(id) => self.cerrar_pestana_ahora(id),
             AccionPendiente::Abrir(ruta) => self.abrir(ruta),
             AccionPendiente::Salir => {
                 self.salir_confirmado = true;
@@ -380,29 +444,313 @@ impl App {
         }
     }
 
+    /// Abre un PDF en una pestana nueva. Si hay un documento editado de fondo,
+    /// primero pide confirmacion.
     fn abrir(&mut self, ruta: PathBuf) {
         if !es_pdf(&ruta) {
             self.aviso = Some("Solo se admiten archivos PDF.".to_owned());
             return;
         }
+        if let Some(id) = self.ruta_abierta(&ruta) {
+            self.mostrar_pestana(id);
+            self.aviso = Some("Ese PDF ya está abierto en una pestaña.".to_owned());
+            return;
+        }
+        if !self.editados_de_fondo().is_empty() {
+            self.aviso_fondo = Some(AccionPendiente::Abrir(ruta));
+            return;
+        }
+        self.abrir_ahora(ruta);
+    }
+
+    /// Carga el PDF en una pestana nueva, sin confirmaciones.
+    fn abrir_ahora(&mut self, ruta: PathBuf) {
         match Visor::abrir(&ruta) {
             Ok(visor) => {
                 self.recordar(&ruta);
-                self.visor = Some(visor);
-                self.editor.limpiar();
-                self.lineas.clear();
-                self.arrastre = None;
-                self.pos_firma = None;
-                self.busqueda = Busqueda::default();
-                self.aviso = None;
-                if matches!(self.herramienta, Some(HerramientaAbierta::Organizar(_))) {
-                    self.herramienta = None;
+                if self.visor.is_some() {
+                    let anterior = self.tomar_activo();
+                    self.fondo.push(anterior);
                 }
+                self.descargar_activo();
+                self.siguiente_doc += 1;
+                self.id_activo = self.siguiente_doc;
+                self.orden.push(self.id_activo);
+                self.visor = Some(visor);
+                self.en_menu = false;
+                self.aviso = None;
             }
             Err(mensaje) => {
                 self.aviso = Some(mensaje);
             }
         }
+    }
+
+    /// Identificador de la pestana que ya tiene abierto un archivo, si existe.
+    fn ruta_abierta(&self, ruta: &Path) -> Option<u64> {
+        let ruta = std::path::absolute(ruta).unwrap_or_else(|_| ruta.to_path_buf());
+        if self.visor.as_ref().is_some_and(|v| v.ruta == ruta) {
+            return Some(self.id_activo);
+        }
+        self.fondo
+            .iter()
+            .find(|d| d.visor.ruta == ruta)
+            .map(|d| d.id)
+    }
+
+    /// Muestra la pestana indicada. Si ya estaba activa, solo sale del menu.
+    fn mostrar_pestana(&mut self, id: u64) {
+        if id == self.id_activo && self.visor.is_some() {
+            self.en_menu = false;
+            self.herramienta = None;
+            return;
+        }
+        let Some(pos) = self.fondo.iter().position(|d| d.id == id) else {
+            return;
+        };
+        let anterior = if self.visor.is_some() {
+            Some(self.tomar_activo())
+        } else {
+            None
+        };
+        let doc = self.fondo.remove(pos);
+        self.poner_activo(doc);
+        if let Some(anterior) = anterior {
+            self.fondo.push(anterior);
+        }
+        self.pendiente = None;
+        self.aviso_fondo = None;
+    }
+
+    /// Cierra una pestana: si era la activa, pasa a la vecina o al menu.
+    fn cerrar_pestana_ahora(&mut self, id: u64) {
+        let Some(pos) = self.orden.iter().position(|x| *x == id) else {
+            return;
+        };
+        self.orden.remove(pos);
+        if id == self.id_activo && self.visor.is_some() {
+            self.descargar_activo();
+            if !self.orden.is_empty() {
+                let vecino = self.orden[pos.min(self.orden.len() - 1)];
+                if let Some(p) = self.fondo.iter().position(|d| d.id == vecino) {
+                    let doc = self.fondo.remove(p);
+                    self.poner_activo(doc);
+                }
+            }
+        } else if let Some(p) = self.fondo.iter().position(|d| d.id == id) {
+            self.fondo.remove(p);
+        }
+        self.pendiente = None;
+        self.aviso_fondo = None;
+    }
+
+    /// Saca el documento activo de los campos en uso y lo envuelve para guardarlo.
+    fn tomar_activo(&mut self) -> Documento {
+        let visor = self.visor.take().expect("debe haber un documento activo");
+        Documento {
+            id: self.id_activo,
+            visor,
+            editor: std::mem::take(&mut self.editor),
+            lineas: std::mem::take(&mut self.lineas),
+            arrastre: self.arrastre.take(),
+            busqueda: std::mem::take(&mut self.busqueda),
+            firma_abierta: std::mem::replace(&mut self.firma_abierta, false),
+            firma: std::mem::take(&mut self.firma),
+            pos_firma: self.pos_firma.take(),
+            enfocar_texto: std::mem::replace(&mut self.enfocar_texto, false),
+            aspecto_bloqueado: std::mem::replace(&mut self.aspecto_bloqueado, true),
+        }
+    }
+
+    /// Carga un documento en los campos activos y lo muestra.
+    fn poner_activo(&mut self, doc: Documento) {
+        self.id_activo = doc.id;
+        self.visor = Some(doc.visor);
+        self.editor = doc.editor;
+        self.lineas = doc.lineas;
+        self.arrastre = doc.arrastre;
+        self.busqueda = doc.busqueda;
+        self.firma_abierta = doc.firma_abierta;
+        self.firma = doc.firma;
+        self.pos_firma = doc.pos_firma;
+        self.enfocar_texto = doc.enfocar_texto;
+        self.aspecto_bloqueado = doc.aspecto_bloqueado;
+        self.herramienta = None;
+        self.en_menu = false;
+    }
+
+    /// Deja los campos activos vacios y vuelve al menu.
+    fn descargar_activo(&mut self) {
+        self.visor = None;
+        self.editor = Editor::default();
+        self.lineas.clear();
+        self.arrastre = None;
+        self.busqueda = Busqueda::default();
+        self.firma_abierta = false;
+        self.firma = crate::edicion::Firma::default();
+        self.pos_firma = None;
+        self.enfocar_texto = false;
+        self.aspecto_bloqueado = true;
+        self.id_activo = 0;
+        self.herramienta = None;
+        self.en_menu = true;
+    }
+
+    /// Indica si una pestana abierta tiene cambios sin guardar.
+    fn editado(&self, id: u64) -> bool {
+        if id == self.id_activo && self.visor.is_some() {
+            self.editor.modificado
+        } else {
+            self.fondo
+                .iter()
+                .any(|d| d.id == id && d.editor.modificado)
+        }
+    }
+
+    /// Nombre visible de una pestana abierta.
+    fn nombre_pestana(&self, id: u64) -> String {
+        if id == self.id_activo && self.visor.is_some() {
+            return self
+                .visor
+                .as_ref()
+                .map(|v| v.nombre.clone())
+                .unwrap_or_default();
+        }
+        self.fondo
+            .iter()
+            .find(|d| d.id == id)
+            .map(|d| d.visor.nombre.clone())
+            .unwrap_or_else(|| "el documento".to_owned())
+    }
+
+    /// Indica si algun documento abierto tiene cambios sin guardar.
+    fn hay_cambios(&self) -> bool {
+        (self.visor.is_some() && self.editor.modificado)
+            || self.fondo.iter().any(|d| d.editor.modificado)
+    }
+
+    /// Nombres de todos los documentos abiertos con cambios sin guardar.
+    fn nombres_editados(&self) -> Vec<String> {
+        let mut nombres = Vec::new();
+        if self.editor.modificado
+            && let Some(v) = self.visor.as_ref()
+        {
+            nombres.push(v.nombre.clone());
+        }
+        for d in &self.fondo {
+            if d.editor.modificado {
+                nombres.push(d.visor.nombre.clone());
+            }
+        }
+        nombres
+    }
+
+    /// Nombres de los documentos editados que no se estan viendo (o del activo si
+    /// estamos en el menu). Son los que el aviso de fondo protege.
+    fn editados_de_fondo(&self) -> Vec<String> {
+        if self.en_menu {
+            return self.nombres_editados();
+        }
+        self.fondo
+            .iter()
+            .filter(|d| d.editor.modificado)
+            .map(|d| d.visor.nombre.clone())
+            .collect()
+    }
+
+    /// Guarda una pestana concreta. Devuelve `true` si se guardo.
+    fn guardar_pestana(&mut self, id: u64) -> bool {
+        if id == self.id_activo && self.visor.is_some() {
+            return self.guardar();
+        }
+        let resultado = {
+            let Some(doc) = self.fondo.iter_mut().find(|d| d.id == id) else {
+                return false;
+            };
+            Self::guardar_doc(doc).map(|r| (doc.visor.nombre.clone(), r))
+        };
+        match resultado {
+            Ok((nombre, respaldo)) => {
+                self.aviso = Some(format!(
+                    "PDF guardado en {nombre}. Copia de respaldo: {}.",
+                    respaldo.display()
+                ));
+                true
+            }
+            Err(e) => {
+                self.aviso = Some(e);
+                false
+            }
+        }
+    }
+
+    /// Guarda todos los documentos abiertos con cambios. Devuelve `true` si se guardaron todos.
+    fn guardar_todo_editado(&mut self) -> bool {
+        if self.visor.is_some() && self.editor.modificado && !self.guardar() {
+            return false;
+        }
+        for doc in &mut self.fondo {
+            if doc.editor.modificado
+                && let Err(e) = Self::guardar_doc(doc)
+            {
+                self.aviso = Some(e);
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Sincroniza en segundo plano las fuentes instaladas en el dispositivo.
+    fn sincronizar_fuentes(&mut self, ctx: &Context, manual: bool) {
+        if self.fuentes_recibo.is_some() {
+            return;
+        }
+        let (envio, recibo) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let total = fuentes::sincronizar().unwrap_or(0);
+            let _ = envio.send(total);
+            ctx.request_repaint();
+        });
+        self.fuentes_recibo = Some((recibo, manual));
+    }
+
+    /// Recoge el resultado de la sincronizacion de fuentes cuando termina.
+    fn sondear_fuentes(&mut self, ctx: &Context) {
+        let Some((recibo, manual)) = self.fuentes_recibo.take() else {
+            return;
+        };
+        match recibo.try_recv() {
+            Ok(total) => {
+                if manual {
+                    self.aviso = Some(if total > 0 {
+                        format!("Se añadieron {total} fuentes del dispositivo.")
+                    } else {
+                        "No hay fuentes nuevas.".to_owned()
+                    });
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                self.fuentes_recibo = Some((recibo, manual));
+                ctx.request_repaint_after(std::time::Duration::from_millis(250));
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+        }
+    }
+
+    /// Escribe el PDF con los cambios y guarda una copia de respaldo del original.
+    fn escribir(visor: &mut Visor, editor: &mut Editor) -> Result<PathBuf, String> {
+        let bytes = guardar::exportar(&visor.bytes, &editor.elementos)?;
+        let respaldo = guardar::escribir_con_respaldo(&visor.ruta, &bytes)?;
+        editor.modificado = false;
+        visor.tamano = bytes.len() as u64;
+        Ok(respaldo)
+    }
+
+    /// Guarda un documento que no es el activo.
+    fn guardar_doc(doc: &mut Documento) -> Result<PathBuf, String> {
+        let Documento { visor, editor, .. } = doc;
+        Self::escribir(visor, editor)
     }
 
     /// Apunta el archivo en la lista de recientes y la guarda.
@@ -412,41 +760,15 @@ impl App {
         recientes::guardar(&self.recientes);
     }
 
-    fn cerrar_archivo(&mut self) {
-        self.visor = None;
-        self.editor.limpiar();
-        self.lineas.clear();
-        self.arrastre = None;
-        self.busqueda = Busqueda::default();
-        if matches!(self.herramienta, Some(HerramientaAbierta::Organizar(_))) {
-            self.herramienta = None;
-        }
-    }
-
     /// Sobrescribe el PDF abierto con los cambios (Ctrl+S). Guarda antes una
     /// copia de respaldo del original. Devuelve `true` si se guardo.
     fn guardar(&mut self) -> bool {
-        let Some(v) = self.visor.as_ref() else {
+        let Some(v) = self.visor.as_mut() else {
             return false;
         };
-        let ruta = v.ruta.clone();
-        let bytes = match guardar::exportar(&v.bytes, &self.editor.elementos) {
-            Ok(bytes) => bytes,
-            Err(e) => {
-                self.aviso = Some(e);
-                return false;
-            }
-        };
-        match guardar::escribir_con_respaldo(&ruta, &bytes) {
+        let nombre = v.nombre.clone();
+        match Self::escribir(v, &mut self.editor) {
             Ok(respaldo) => {
-                self.editor.modificado = false;
-                if let Some(v) = self.visor.as_mut() {
-                    v.tamano = bytes.len() as u64;
-                }
-                let nombre = ruta
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| ruta.display().to_string());
                 self.aviso = Some(format!(
                     "PDF guardado en {nombre}. Copia de respaldo: {}.",
                     respaldo.display()
@@ -512,7 +834,7 @@ impl App {
     }
 
     fn atajos(&mut self, ctx: &Context) {
-        let hay_visor = self.visor.is_some();
+        let hay_visor = self.visor.is_some() && !self.en_menu;
         let escribiendo = ctx.memory(|m| m.focused().is_some());
         let (acercar, alejar, real, ajustar, siguiente, anterior) = ctx.input_mut(|i| {
             (
@@ -736,8 +1058,22 @@ impl App {
             );
             ui.add_space(14.0);
 
-            let hay_visor = self.visor.is_some();
-            let hay_seleccion = self.editor.seleccionado.is_some();
+            let visible = self.visor.is_some() && !self.en_menu;
+            if visible
+                && ui
+                    .button("‹ Menú")
+                    .on_hover_text("Volver al menú y dejar el documento abierto en segundo plano")
+                    .clicked()
+            {
+                self.en_menu = true;
+                self.herramienta = None;
+                self.arrastre = None;
+                self.aviso_fondo = None;
+            }
+            ui.add_space(6.0);
+
+            let hay_visor = visible;
+            let hay_seleccion = visible && self.editor.seleccionado.is_some();
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.menu_button("Archivo", |ui| {
                     if ui.add(egui::Button::new("Abrir PDF…")).clicked() {
@@ -780,7 +1116,7 @@ impl App {
                 ui.menu_button("Editar", |ui| {
                     if ui
                         .add_enabled(
-                            self.editor.puede_deshacer(),
+                            hay_visor && self.editor.puede_deshacer(),
                             egui::Button::new("Deshacer\tCtrl Z"),
                         )
                         .clicked()
@@ -790,7 +1126,7 @@ impl App {
                     }
                     if ui
                         .add_enabled(
-                            self.editor.puede_rehacer(),
+                            hay_visor && self.editor.puede_rehacer(),
                             egui::Button::new("Rehacer\tCtrl Y"),
                         )
                         .clicked()
@@ -897,6 +1233,11 @@ impl App {
                     }
                 });
                 ui.menu_button("Ayuda", |ui| {
+                    if ui.add(egui::Button::new("Notas de parches")).clicked() {
+                        ui.close();
+                        self.novedades_abierto = true;
+                    }
+                    ui.separator();
                     if ui.add(egui::Button::new("Donar con Ko-fi")).clicked() {
                         ui.close();
                         if open::that(KOFI).is_err() {
@@ -914,6 +1255,25 @@ impl App {
                     }
                 });
             });
+
+            ui.add_space(6.0);
+            let editado = self.editor.modificado && self.visor.is_some();
+            let mut boton = egui::Button::new(RichText::new("Guardar").color(if editado {
+                pal.sobre_acento
+            } else {
+                pal.tinta
+            }));
+            if editado {
+                boton = boton.fill(pal.acento).stroke(Stroke::NONE);
+            }
+            if ui
+                .add_enabled(editado, boton)
+                .on_hover_text("Guardar los cambios del PDF en su archivo (Ctrl+S)")
+                .on_disabled_hover_text("No hay cambios sin guardar")
+                .clicked()
+            {
+                self.guardar();
+            }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let alterno = self.ajustes.tema.alterno();
@@ -939,15 +1299,68 @@ impl App {
         });
     }
 
+    /// Pestanas de los PDF abiertos, con su boton de cerrar y el de abrir otra.
+    fn barra_pestanas(&mut self, ctx: &Context, ui: &mut Ui) {
+        let mut cambiar: Option<u64> = None;
+        let mut cerrar: Option<u64> = None;
+        let mut abrir = false;
+        ScrollArea::horizontal()
+            .id_salt("pestanas")
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    for id in self.orden.clone() {
+                        let activa = id == self.id_activo && !self.en_menu;
+                        let editado = self.editado(id);
+                        let nombre = self.nombre_pestana(id);
+                        let texto = if editado {
+                            format!("{nombre} •")
+                        } else {
+                            nombre
+                        };
+                        let boton = egui::Button::selectable(activa, texto);
+                        if ui.add(boton).on_hover_text("Ver esta pestaña").clicked() {
+                            cambiar = Some(id);
+                        }
+                        if ui
+                            .add(egui::Button::new("×").small())
+                            .on_hover_text("Cerrar pestaña")
+                            .clicked()
+                        {
+                            cerrar = Some(id);
+                        }
+                        ui.add_space(2.0);
+                    }
+                    if ui
+                        .add(egui::Button::new("+").small())
+                        .on_hover_text("Abrir otro PDF en una pestaña nueva (Ctrl+O)")
+                        .clicked()
+                    {
+                        abrir = true;
+                    }
+                });
+            });
+        if let Some(id) = cerrar {
+            self.solicitar(ctx, AccionPendiente::CerrarPestana(id));
+        } else if let Some(id) = cambiar {
+            self.mostrar_pestana(id);
+        } else if abrir {
+            self.elegir_pdf(ctx);
+        }
+    }
+
     fn barra_estado(&mut self, ui: &mut Ui, pal: &Paleta) {
+        let visible = self.visor.is_some() && !self.en_menu;
         ui.horizontal_centered(|ui| {
             ui.add_space(4.0);
-            let izquierda = match &self.visor {
-                Some(v) => {
-                    let editado = if self.editor.modificado { "  ·  Editado" } else { "" };
-                    format!("{}  ·  {}{}", v.nombre, formato_tamano(v.tamano), editado)
-                }
-                None => "Ningún archivo abierto".to_owned(),
+            let izquierda = if let Some(v) = self.visor.as_ref().filter(|_| visible) {
+                let editado = if self.editor.modificado { "  ·  Editado" } else { "" };
+                format!("{}  ·  {}{}", v.nombre, formato_tamano(v.tamano), editado)
+            } else if self.en_menu {
+                "Menú".to_owned()
+            } else {
+                "Ningún archivo abierto".to_owned()
             };
             ui.label(
                 RichText::new(izquierda)
@@ -961,7 +1374,9 @@ impl App {
                         .font(FontId::new(12.5, FontFamily::Monospace))
                         .color(pal.tinta_suave),
                 );
-                if let Some(v) = self.visor.as_mut() {
+                if visible
+                    && let Some(v) = self.visor.as_mut()
+                {
                     ui.separator();
                     if ui
                         .add_enabled(v.pagina + 1 < v.paginas, egui::Button::new("›").small())
@@ -1289,7 +1704,11 @@ impl App {
                             Color32::from_rgb(t.color[0], t.color[1], t.color[2]),
                         );
                     }
-                    // Misma tipografia y metricas que el PDF guardado (Liberation = Helvetica/Times/Courier).
+                    // Misma tipografia y metricas que el PDF guardado.
+                    // Las fuentes del dispositivo se cargan bajo demanda.
+                    if let Fuente::Dispositivo(indice) = fuente {
+                        tema::asegurar_fuente(ctx, *indice);
+                    }
                     let familia = tema::familia_pdf(*fuente, *negrita);
                     let tam_px = (tamano * mapa.zoom).max(1.0);
                     let color_texto = Color32::from_rgb(color[0], color[1], color[2]);
@@ -1633,12 +2052,28 @@ impl App {
 
                 ui.label(RichText::new("Fuente").color(pal.tinta_suave).small());
                 let mut nueva_fuente = fuente;
+                let dispositivo = fuentes::entradas();
                 egui::ComboBox::from_id_salt("fuente_elemento")
                     .selected_text(fuente.nombre())
                     .width(ui.available_width())
                     .show_ui(ui, |ui| {
                         for f in Fuente::TODAS {
                             ui.selectable_value(&mut nueva_fuente, f, f.nombre());
+                        }
+                        if !dispositivo.is_empty() {
+                            ui.separator();
+                            ui.label(
+                                RichText::new("Fuentes del dispositivo")
+                                    .small()
+                                    .color(pal.tinta_suave),
+                            );
+                            for (indice, nombre) in &dispositivo {
+                                ui.selectable_value(
+                                    &mut nueva_fuente,
+                                    Fuente::Dispositivo(*indice),
+                                    nombre,
+                                );
+                            }
                         }
                     });
                 if nueva_fuente != fuente {
@@ -1647,7 +2082,40 @@ impl App {
                             *fuente = nueva_fuente;
                         }
                     });
+                    if let Fuente::Dispositivo(indice) = nueva_fuente {
+                        tema::asegurar_fuente(ui.ctx(), indice);
+                    }
                 }
+                let ctx_ui = ui.ctx().clone();
+                ui.horizontal(|ui| {
+                    if ui
+                        .small_button("Añadir fuente…")
+                        .on_hover_text("Elegir un archivo de fuente .ttf de tu equipo")
+                        .clicked()
+                        && let Some(ruta) = rfd::FileDialog::new()
+                            .add_filter("Fuente TrueType", &["ttf"])
+                            .set_title("Añadir fuente")
+                            .pick_file()
+                    {
+                        match fuentes::agregar(&ruta) {
+                            Ok(indice) => {
+                                if let Ok(datos) = fuentes::datos(indice) {
+                                    tema::registrar_fuente(&ctx_ui, indice, &datos);
+                                }
+                                self.aviso =
+                                    Some(format!("Fuente añadida: {}.", fuentes::nombre(indice)));
+                            }
+                            Err(e) => self.aviso = Some(e),
+                        }
+                    }
+                    if ui
+                        .small_button("Sincronizar")
+                        .on_hover_text("Buscar las fuentes instaladas en este equipo")
+                        .clicked()
+                    {
+                        self.sincronizar_fuentes(&ctx_ui, true);
+                    }
+                });
                 ui.add_space(6.0);
 
                 ui.horizontal(|ui| {
@@ -1668,7 +2136,10 @@ impl App {
                         });
                     }
                 });
-                if ui.checkbox(&mut negrita, "Negrita").changed() {
+                if fuente.es_dispositivo() {
+                    ui.add_enabled(false, egui::Checkbox::new(&mut negrita, "Negrita"))
+                        .on_disabled_hover_text("La fuente elegida ya tiene su propio estilo.");
+                } else if ui.checkbox(&mut negrita, "Negrita").changed() {
                     let nuevo = negrita;
                     self.editor.cambiar(id, |e| {
                         if let Contenido::Texto { negrita, .. } = &mut e.contenido {
@@ -2825,13 +3296,71 @@ impl App {
                 ui.label(DESCRIPCION);
                 ui.add_space(14.0);
                 ui.vertical_centered(|ui| {
-                    if ui.button("Cerrar").clicked() {
-                        self.acerca_de = false;
-                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("Notas de parches").clicked() {
+                            self.acerca_de = false;
+                            self.novedades_abierto = true;
+                        }
+                        if ui.button("Cerrar").clicked() {
+                            self.acerca_de = false;
+                        }
+                    });
                 });
             });
         if !abierta {
             self.acerca_de = false;
+        }
+    }
+
+    /// Ventana «Notas de parches»: cambios breves de cada version.
+    fn ventana_novedades(&mut self, ctx: &Context, pal: &Paleta) {
+        if !self.novedades_abierto {
+            return;
+        }
+        let mut abierta = true;
+        egui::Window::new("Notas de parches")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .open(&mut abierta)
+            .show(ctx, |ui| {
+                ui.set_width(480.0);
+                ui.label(
+                    RichText::new(format!("Versión instalada: {VERSION}."))
+                        .font(FontId::new(12.5, FontFamily::Monospace))
+                        .color(pal.tinta_suave),
+                );
+                ui.add_space(4.0);
+                ScrollArea::vertical()
+                    .id_salt("lista_novedades")
+                    .max_height(420.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        for notas in novedades::NOTAS {
+                            ui.label(
+                                RichText::new(format!("Versión {}", notas.version))
+                                    .font(FontId::new(16.0, tema::familia_seminegrita()))
+                                    .color(pal.tinta),
+                            );
+                            ui.add_space(4.0);
+                            for cambio in notas.cambios {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("•").color(pal.acento));
+                                    ui.add(egui::Label::new(*cambio).wrap());
+                                });
+                            }
+                            ui.add_space(12.0);
+                        }
+                    });
+                ui.add_space(6.0);
+                ui.vertical_centered(|ui| {
+                    if ui.button("Cerrar").clicked() {
+                        self.novedades_abierto = false;
+                    }
+                });
+            });
+        if !abierta {
+            self.novedades_abierto = false;
         }
     }
 
@@ -3074,7 +3603,7 @@ impl App {
         if buscar {
             self.actualizacion = actualizacion::iniciar_busqueda();
         }
-        if instalar && self.editor.modificado && self.visor.is_some() {
+        if instalar && self.hay_cambios() {
             self.aviso = Some(
                 "Guarda tus cambios antes de instalar la actualización.".to_owned(),
             );
@@ -3087,15 +3616,117 @@ impl App {
         }
     }
 
+    /// Aviso «Hay un documento editado de fondo» antes de abrir otro PDF.
+    fn ventana_documento_fondo(&mut self, ctx: &Context, pal: &Paleta) {
+        let Some(accion) = self.aviso_fondo.clone() else {
+            return;
+        };
+        let nombres = self.editados_de_fondo();
+        if nombres.is_empty() {
+            self.aviso_fondo = None;
+            self.ejecutar(accion, ctx);
+            return;
+        }
+        let mut decision = None;
+        egui::Modal::new(egui::Id::unique("documento_fondo"))
+            .frame(
+                Frame::new()
+                    .fill(pal.superficie)
+                    .stroke(Stroke::new(1.5, pal.acento))
+                    .corner_radius(egui::CornerRadius::same(10))
+                    .inner_margin(egui::Margin::same(18)),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(420.0);
+                ui.label(
+                    RichText::new("Hay un documento editado de fondo")
+                        .font(FontId::new(17.0, tema::familia_seminegrita()))
+                        .color(pal.tinta),
+                );
+                ui.add_space(6.0);
+                let verbo = if nombres.len() == 1 { "tiene" } else { "tienen" };
+                ui.label(format!(
+                    "«{}» {verbo} cambios sin guardar de fondo.",
+                    nombres.join("», «")
+                ));
+                ui.label("Si abres otro documento sin guardar, esos cambios se perderán.");
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new("Guardar").color(pal.sobre_acento))
+                                .fill(pal.acento)
+                                .stroke(Stroke::NONE),
+                        )
+                        .clicked()
+                    {
+                        decision = Some(DecisionFondo::Guardar);
+                    }
+                    if ui.button("No guardar").clicked() {
+                        decision = Some(DecisionFondo::NoGuardar);
+                    }
+                    if ui.button("Cancelar").clicked() {
+                        decision = Some(DecisionFondo::Cancelar);
+                    }
+                });
+            });
+        match decision {
+            Some(DecisionFondo::Guardar) => {
+                if self.guardar_todo_editado() {
+                    self.aviso_fondo = None;
+                    self.ejecutar(accion, ctx);
+                }
+            }
+            Some(DecisionFondo::NoGuardar) => {
+                if self.en_menu {
+                    self.editor.limpiar();
+                }
+                for doc in &mut self.fondo {
+                    if doc.editor.modificado {
+                        doc.editor.limpiar();
+                    }
+                }
+                self.aviso_fondo = None;
+                self.ejecutar(accion, ctx);
+            }
+            Some(DecisionFondo::Cancelar) => self.aviso_fondo = None,
+            None => {}
+        }
+    }
+
     fn ventana_cambios_sin_guardar(&mut self, ctx: &Context, pal: &Paleta) {
         let Some(accion) = self.pendiente.clone() else {
             return;
         };
-        let nombre = self
-            .visor
-            .as_ref()
-            .map(|v| v.nombre.clone())
-            .unwrap_or_else(|| "el documento".to_owned());
+        let (nombre, varios) = match &accion {
+            AccionPendiente::CerrarPestana(id) => (self.nombre_pestana(*id), false),
+            AccionPendiente::Salir => {
+                let mut nombres = Vec::new();
+                if self.visor.is_some()
+                    && self.editor.modificado
+                    && let Some(v) = self.visor.as_ref()
+                {
+                    nombres.push(v.nombre.clone());
+                }
+                for d in &self.fondo {
+                    if d.editor.modificado {
+                        nombres.push(d.visor.nombre.clone());
+                    }
+                }
+                if nombres.len() == 1 {
+                    (nombres.remove(0), false)
+                } else {
+                    (nombres.join(", "), true)
+                }
+            }
+            _ => (
+                self.visor
+                    .as_ref()
+                    .map(|v| v.nombre.clone())
+                    .unwrap_or_else(|| "el documento".to_owned()),
+                false,
+            ),
+        };
         let mut decision = None;
         egui::Modal::new(egui::Id::unique("cambios_sin_guardar"))
             .frame(
@@ -3113,7 +3744,11 @@ impl App {
                     .color(pal.tinta),
             );
             ui.add_space(6.0);
-            ui.label(format!("«{nombre}» tiene cambios sin guardar."));
+            if varios {
+                ui.label(format!("Estos documentos tienen cambios sin guardar: {nombre}."));
+            } else {
+                ui.label(format!("«{nombre}» tiene cambios sin guardar."));
+            }
             ui.label("Si continúas sin guardar, los cambios se perderán.");
             ui.add_space(12.0);
             ui.horizontal(|ui| {
@@ -3137,7 +3772,12 @@ impl App {
         });
         match decision {
             Some(DecisionCambios::Guardar) => {
-                if self.guardar() {
+                let guardado = match &accion {
+                    AccionPendiente::Salir => self.guardar_todo_editado(),
+                    AccionPendiente::CerrarPestana(id) => self.guardar_pestana(*id),
+                    _ => self.guardar(),
+                };
+                if guardado {
                     self.pendiente = None;
                     self.ejecutar(accion, ctx);
                 }
@@ -3156,34 +3796,38 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.sondear_actualizacion(&ctx);
+        self.sondear_fuentes(&ctx);
         self.recordar_ventana(&ctx);
         let pal = self.paleta();
         if ctx.input(|i| i.viewport().close_requested())
             && !self.salir_confirmado
-            && self.editor.modificado
-            && self.visor.is_some()
+            && self.hay_cambios()
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.pendiente = Some(AccionPendiente::Salir);
         }
-        if self.pendiente.is_none() {
+        let visible = self.visor.is_some() && !self.en_menu;
+        if self.pendiente.is_none() && self.aviso_fondo.is_none() {
             self.arrastrar_y_soltar(&ctx);
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::O)) {
                 self.elegir_pdf(&ctx);
             }
-            if ctx.input_mut(|i| {
-                i.consume_key(
-                    egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
-                    egui::Key::S,
-                )
-            }) {
+            if visible
+                && ctx.input_mut(|i| {
+                    i.consume_key(
+                        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                        egui::Key::S,
+                    )
+                })
+            {
                 self.guardar_como();
-            } else if ctx
-                .input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S))
+            } else if visible
+                && ctx
+                    .input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S))
             {
                 self.guardar();
             }
-            if self.visor.is_some()
+            if visible
                 && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F))
             {
                 self.abrir_busqueda();
@@ -3192,7 +3836,8 @@ impl eframe::App for App {
                 self.ajustes_abierto = true;
             }
         }
-        if self.busqueda.visible
+        if visible
+            && self.busqueda.visible
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
             self.cerrar_busqueda();
@@ -3210,8 +3855,21 @@ impl eframe::App for App {
             .exact_size(44.0)
             .show(ui, |ui| self.barra_superior(&ctx, ui, &pal));
 
+        if !self.orden.is_empty() {
+            egui::Panel::top("pestanas")
+                .frame(
+                    Frame::new()
+                        .fill(pal.superficie)
+                        .stroke(borde)
+                        .inner_margin(egui::Margin::symmetric(10, 3)),
+                )
+                .exact_size(36.0)
+                .show(ui, |ui| self.barra_pestanas(&ctx, ui));
+        }
+
         // La barra de busqueda aparece y desaparece con una animacion de tamano y opacidad.
-        let t_busqueda = ctx.animate_bool(egui::Id::unique("busqueda_visible"), self.busqueda.visible);
+        let t_busqueda =
+            ctx.animate_bool(egui::Id::unique("busqueda_visible"), self.busqueda.visible && visible);
         if t_busqueda > 0.001 {
             egui::Panel::top("barra_busqueda")
                 .frame(
@@ -3238,7 +3896,7 @@ impl eframe::App for App {
             .exact_size(32.0)
             .show(ui, |ui| self.barra_estado(ui, &pal));
 
-        if self.visor.is_some() {
+        if visible {
             egui::Panel::left("herramientas")
                 .resizable(false)
                 .exact_size(56.0)
@@ -3274,7 +3932,7 @@ impl eframe::App for App {
         egui::CentralPanel::default_margins()
             .frame(Frame::new().fill(pal.fondo).stroke(borde))
             .show(ui, |ui| {
-                if self.visor.is_some() {
+                if visible {
                     self.vista_documento(&ctx, ui, &pal);
                 } else {
                     self.pantalla_vacia(ui, &pal);
@@ -3282,13 +3940,18 @@ impl eframe::App for App {
             });
 
         self.capa_soltar(&ctx, &pal);
-        self.ventana_firma(&ctx, &pal);
+        if visible {
+            self.ventana_firma(&ctx, &pal);
+        }
+        // Las herramientas eligen su propio PDF: tambien funcionan desde el menu.
+        self.ventanas_herramientas(&ctx, &pal);
         self.ventana_ajustes(&ctx, &pal);
         self.ventana_acerca_de(&ctx, &pal);
-        self.ventanas_herramientas(&ctx, &pal);
+        self.ventana_novedades(&ctx, &pal);
         self.animar_aviso(&ctx);
         self.toast_aviso(&ctx, &pal);
         self.ventana_cambios_sin_guardar(&ctx, &pal);
+        self.ventana_documento_fondo(&ctx, &pal);
     }
 }
 

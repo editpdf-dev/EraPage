@@ -14,7 +14,31 @@ pub fn exportar(original: &[u8], elementos: &[Elemento]) -> Result<Vec<u8>, Stri
     let mut doc = Document::load_mem(original)
         .map_err(|e| format!("No se pudo leer el PDF original: {e}"))?;
     let paginas = doc.get_pages();
-    let mut fuentes: BTreeMap<(u8, bool), ObjectId> = BTreeMap::new();
+    let mut fuentes: BTreeMap<ClaveFuente, ObjectId> = BTreeMap::new();
+
+    // 1. Glifos usados de cada fuente del dispositivo, para incrustarla en el PDF.
+    let mut glifos: BTreeMap<u32, BTreeMap<u16, char>> = BTreeMap::new();
+    for el in elementos {
+        if let Contenido::Texto {
+            texto,
+            fuente: Fuente::Dispositivo(indice),
+            ..
+        } = &el.contenido
+        {
+            let datos = crate::fuentes::datos(*indice)?;
+            let cara = abrir_cara(&datos)?;
+            let usos = glifos.entry(*indice).or_default();
+            for c in texto.chars().filter(|c| *c != '\n') {
+                usos.entry(glifo(&cara, c)).or_insert(c);
+            }
+        }
+    }
+    let mut nombres_dispositivo: BTreeMap<ClaveFuente, String> = BTreeMap::new();
+    for (n, (indice, usos)) in glifos.iter().enumerate() {
+        let (id, nombre) = fuente_dispositivo(&mut doc, n + 1, *indice, usos)?;
+        fuentes.insert(ClaveFuente::Dispositivo(*indice), id);
+        nombres_dispositivo.insert(ClaveFuente::Dispositivo(*indice), nombre);
+    }
 
     let mut por_pagina: BTreeMap<usize, Vec<&Elemento>> = BTreeMap::new();
     for el in elementos {
@@ -28,7 +52,7 @@ pub fn exportar(original: &[u8], elementos: &[Elemento]) -> Result<Vec<u8>, Stri
             .ok_or_else(|| format!("La página {numero} no existe en el PDF."))?;
 
         let mut contenido: Vec<u8> = Vec::new();
-        let mut fuentes_usadas: Vec<(u8, bool)> = Vec::new();
+        let mut fuentes_usadas: Vec<ClaveFuente> = Vec::new();
         let mut imagenes_usadas: Vec<(String, ObjectId)> = Vec::new();
 
         for el in lista {
@@ -47,11 +71,16 @@ pub fn exportar(original: &[u8], elementos: &[Elemento]) -> Result<Vec<u8>, Stri
                     if texto.trim().is_empty() {
                         continue;
                     }
-                    let clave = (fuente.indice(), *negrita);
+                    let clave = match fuente {
+                        Fuente::Dispositivo(i) => ClaveFuente::Dispositivo(*i),
+                        Fuente::Sans => ClaveFuente::Estandar(0, *negrita),
+                        Fuente::Serif => ClaveFuente::Estandar(1, *negrita),
+                        Fuente::Mono => ClaveFuente::Estandar(2, *negrita),
+                    };
                     if !fuentes_usadas.contains(&clave) {
                         fuentes_usadas.push(clave);
                     }
-                    let nombre = nombre_fuente(clave);
+                    let nombre = nombre_de_fuente(clave, &nombres_dispositivo);
                     let tamano = tamano.clamp(1.0, 500.0);
                     let r = color[0] as f32 / 255.0;
                     let g = color[1] as f32 / 255.0;
@@ -60,13 +89,22 @@ pub fn exportar(original: &[u8], elementos: &[Elemento]) -> Result<Vec<u8>, Stri
                         let y = el.y - i as f32 * tamano * 1.15;
                         contenido.extend_from_slice(
                             format!(
-                                "BT /{nombre} {tamano:.2} Tf {r:.3} {g:.3} {b:.3} rg 1 0 0 1 {:.2} {y:.2} Tm (",
+                                "BT /{nombre} {tamano:.2} Tf {r:.3} {g:.3} {b:.3} rg 1 0 0 1 {:.2} {y:.2} Tm ",
                                 el.x
                             )
                             .as_bytes(),
                         );
-                        escribir_texto(&mut contenido, linea);
-                        contenido.extend_from_slice(b") Tj ET\n");
+                        match fuente {
+                            Fuente::Dispositivo(indice) => {
+                                escribir_texto_dispositivo(&mut contenido, linea, *indice)?;
+                            }
+                            _ => {
+                                contenido.push(b'(');
+                                escribir_texto(&mut contenido, linea);
+                                contenido.push(b')');
+                            }
+                        }
+                        contenido.extend_from_slice(b" Tj ET\n");
                     }
                 }
                 Contenido::Imagen {
@@ -115,18 +153,27 @@ pub fn exportar(original: &[u8], elementos: &[Elemento]) -> Result<Vec<u8>, Stri
                 let obj_id = match fuentes.get(clave) {
                     Some(id) => *id,
                     None => {
-                        let base = match clave.0 {
+                        let (indice, negrita) = match clave {
+                            ClaveFuente::Estandar(i, n) => (*i, *n),
+                            ClaveFuente::Dispositivo(_) => {
+                                return Err("Falta incrustar una fuente del dispositivo.".to_owned());
+                            }
+                        };
+                        let base = match indice {
                             0 => Fuente::Sans,
                             1 => Fuente::Serif,
                             _ => Fuente::Mono,
                         }
-                        .base_pdf(clave.1);
+                        .base_pdf(negrita);
                         let id = doc.add_object(diccionario_fuente(base));
                         fuentes.insert(*clave, id);
                         id
                     }
                 };
-                fuentes_dict.set(nombre_fuente(*clave), Object::Reference(obj_id));
+                fuentes_dict.set(
+                    nombre_de_fuente(*clave, &nombres_dispositivo),
+                    Object::Reference(obj_id),
+                );
             }
             recursos.set("Font", Object::Dictionary(fuentes_dict));
         }
@@ -205,15 +252,196 @@ pub fn escribir_con_respaldo(ruta: &Path, bytes: &[u8]) -> Result<PathBuf, Strin
     Ok(respaldo)
 }
 
-fn nombre_fuente(clave: (u8, bool)) -> &'static str {
-    match (clave.0, clave.1) {
-        (0, false) => "EPF1",
-        (0, true) => "EPF2",
-        (1, false) => "EPF3",
-        (1, true) => "EPF4",
-        (2, false) => "EPF5",
-        _ => "EPF6",
+/// Fuente usada por un texto: una de las estandar del PDF o una del dispositivo.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum ClaveFuente {
+    Estandar(u8, bool),
+    Dispositivo(u32),
+}
+
+/// Nombre del recurso de fuente dentro de la pagina.
+fn nombre_de_fuente(
+    clave: ClaveFuente,
+    dispositivo: &BTreeMap<ClaveFuente, String>,
+) -> String {
+    match clave {
+        ClaveFuente::Estandar(indice, negrita) => match (indice, negrita) {
+            (0, false) => "EPF1".to_owned(),
+            (0, true) => "EPF2".to_owned(),
+            (1, false) => "EPF3".to_owned(),
+            (1, true) => "EPF4".to_owned(),
+            (2, false) => "EPF5".to_owned(),
+            _ => "EPF6".to_owned(),
+        },
+        ClaveFuente::Dispositivo(_) => dispositivo
+            .get(&clave)
+            .cloned()
+            .unwrap_or_else(|| "EPD1".to_owned()),
     }
+}
+
+/// Numero de glifo de un caracter. Si la fuente no lo tiene, usa '?' o el glifo 0.
+fn glifo(cara: &ttf_parser::Face<'_>, c: char) -> u16 {
+    cara.glyph_index(c)
+        .map(|g| g.0)
+        .unwrap_or_else(|| cara.glyph_index('?').map(|g| g.0).unwrap_or(0))
+}
+
+/// Lee la fuente del dispositivo como TrueType.
+fn abrir_cara(datos: &[u8]) -> Result<ttf_parser::Face<'_>, String> {
+    ttf_parser::Face::parse(datos, 0)
+        .map_err(|_| "No se pudo leer la fuente del dispositivo para guardar el PDF.".to_owned())
+}
+
+/// Escribe una cadena con los numeros de glifo (Identity-H) de una fuente del dispositivo.
+fn escribir_texto_dispositivo(
+    salida: &mut Vec<u8>,
+    texto: &str,
+    indice: u32,
+) -> Result<(), String> {
+    let datos = crate::fuentes::datos(indice)?;
+    let cara = abrir_cara(&datos)?;
+    salida.push(b'<');
+    for c in texto.chars() {
+        salida.extend_from_slice(format!("{:04X}", glifo(&cara, c)).as_bytes());
+    }
+    salida.push(b'>');
+    Ok(())
+}
+
+/// Crea la fuente incrustada (Type0 / CIDFontType2) con el archivo TrueType,
+/// sus anchos y el mapa ToUnicode de los glifos usados.
+fn fuente_dispositivo(
+    doc: &mut Document,
+    numero: usize,
+    indice: u32,
+    usos: &BTreeMap<u16, char>,
+) -> Result<(ObjectId, String), String> {
+    let datos = crate::fuentes::datos(indice)?;
+    let cara = abrir_cara(&datos)?;
+    let escala = 1000.0 / f32::from(cara.units_per_em().max(1));
+    // Nombre PostScript de la fuente (registro 6 de la tabla de nombres).
+    let mut post = String::new();
+    for nombre in cara.names() {
+        if nombre.name_id == 6
+            && let Some(texto) = nombre.to_string()
+        {
+            post = texto;
+            if nombre.platform_id == ttf_parser::PlatformId::Windows {
+                break;
+            }
+        }
+    }
+    let post: String = post
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    let post = if post.is_empty() {
+        format!("Fuente{numero}")
+    } else {
+        post
+    };
+    let base = format!("EPD{numero}+{post}");
+    let nombre_recurso = format!("EPD{numero}");
+
+    // Archivo de la fuente (TrueType).
+    let mut cabecera = Dictionary::new();
+    cabecera.set("Length1", Object::Integer(datos.len() as i64));
+    let mut archivo = Stream::new(cabecera, datos.as_ref().clone());
+    let _ = archivo.compress();
+    let archivo_id = doc.add_object(archivo);
+
+    // Descriptor con las medidas de la fuente.
+    let bbox = cara.global_bounding_box();
+    let en_mil = |v: i16| f64::from(f32::from(v) * escala);
+    let ascenso = f32::from(cara.ascender()) * escala;
+    let descenso = f32::from(cara.descender()) * escala;
+    let altura = cara
+        .capital_height()
+        .map(|v| f32::from(v) * escala)
+        .unwrap_or(ascenso * 0.7);
+    let mut descriptor = Dictionary::new();
+    descriptor.set("Type", Object::Name(b"FontDescriptor".to_vec()));
+    descriptor.set("FontName", Object::Name(base.as_bytes().to_vec()));
+    descriptor.set("Flags", Object::Integer(32));
+    descriptor.set(
+        "FontBBox",
+        Object::Array(vec![
+            Object::Real(en_mil(bbox.x_min)),
+            Object::Real(en_mil(bbox.y_min)),
+            Object::Real(en_mil(bbox.x_max)),
+            Object::Real(en_mil(bbox.y_max)),
+        ]),
+    );
+    descriptor.set("ItalicAngle", Object::Integer(0));
+    descriptor.set("Ascent", Object::Integer(ascenso.round() as i64));
+    descriptor.set("Descent", Object::Integer(descenso.round() as i64));
+    descriptor.set("CapHeight", Object::Integer(altura.round() as i64));
+    descriptor.set("StemV", Object::Integer(80));
+    descriptor.set("FontFile2", Object::Reference(archivo_id));
+    let descriptor_id = doc.add_object(descriptor);
+
+    // Ancho de cada glifo usado.
+    let mut anchos: Vec<Object> = Vec::new();
+    for gid in usos.keys() {
+        let ancho = cara
+            .glyph_hor_advance(ttf_parser::GlyphId(*gid))
+            .map(|a| (f32::from(a) * escala).round() as i64)
+            .unwrap_or(1000);
+        anchos.push(Object::Integer(i64::from(*gid)));
+        anchos.push(Object::Array(vec![Object::Integer(ancho)]));
+    }
+    let mut info = Dictionary::new();
+    info.set("Registry", Object::string_literal("Adobe"));
+    info.set("Ordering", Object::string_literal("Identity"));
+    info.set("Supplement", Object::Integer(0));
+    let mut cid = Dictionary::new();
+    cid.set("Type", Object::Name(b"Font".to_vec()));
+    cid.set("Subtype", Object::Name(b"CIDFontType2".to_vec()));
+    cid.set("BaseFont", Object::Name(base.as_bytes().to_vec()));
+    cid.set("CIDSystemInfo", Object::Dictionary(info));
+    cid.set("FontDescriptor", Object::Reference(descriptor_id));
+    cid.set("DW", Object::Integer(1000));
+    cid.set("W", Object::Array(anchos));
+    cid.set("CIDToGIDMap", Object::Name(b"Identity".to_vec()));
+    let cid_id = doc.add_object(cid);
+
+    // Mapa de glifos a caracteres para copiar y buscar el texto.
+    let mapa = mapa_unicode(usos);
+    let mut mapa_stream = Stream::new(Dictionary::new(), mapa.into_bytes());
+    let _ = mapa_stream.compress();
+    let mapa_id = doc.add_object(mapa_stream);
+
+    // Fuente Type0 con codificacion Identity-H: los codigos son numeros de glifo.
+    let mut fuente = Dictionary::new();
+    fuente.set("Type", Object::Name(b"Font".to_vec()));
+    fuente.set("Subtype", Object::Name(b"Type0".to_vec()));
+    fuente.set("BaseFont", Object::Name(base.as_bytes().to_vec()));
+    fuente.set("Encoding", Object::Name(b"Identity-H".to_vec()));
+    fuente.set("DescendantFonts", Object::Array(vec![Object::Reference(cid_id)]));
+    fuente.set("ToUnicode", Object::Reference(mapa_id));
+    let id = doc.add_object(fuente);
+    Ok((id, nombre_recurso))
+}
+
+/// Mapa ToUnicode (CMap) que relaciona cada numero de glifo con su caracter.
+fn mapa_unicode(usos: &BTreeMap<u16, char>) -> String {
+    let mut salida = String::from(
+        "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n",
+    );
+    let entradas: Vec<(&u16, &char)> = usos.iter().collect();
+    for bloque in entradas.chunks(100) {
+        salida.push_str(&format!("{} beginbfchar\n", bloque.len()));
+        for (gid, c) in bloque {
+            let mut utf16 = [0u16; 2];
+            let codificados = c.encode_utf16(&mut utf16);
+            let hex: String = codificados.iter().map(|u| format!("{u:04X}")).collect();
+            salida.push_str(&format!("<{gid:04X}> <{hex}>\n"));
+        }
+        salida.push_str("endbfchar\n");
+    }
+    salida.push_str("endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n");
+    salida
 }
 
 fn diccionario_fuente(base: &str) -> Dictionary {
@@ -411,6 +639,43 @@ mod pruebas {
         assert!(
             lineas.iter().any(|l| l.texto.contains("Hola")),
             "el texto nuevo debe estar en el PDF: {lineas:?}"
+        );
+        let _ = std::fs::remove_file(&ruta);
+    }
+
+    #[test]
+    fn exporta_fuente_del_dispositivo_incrustada() {
+        let indice = crate::fuentes::de_prueba(
+            "Prueba",
+            include_bytes!("../assets/fonts/IBMPlexSans-Regular.ttf").to_vec(),
+        );
+        let elementos = vec![Elemento {
+            id: 1,
+            pagina: 0,
+            x: 30.0,
+            y: 120.0,
+            contenido: Contenido::Texto {
+                texto: "Hola niña".to_owned(),
+                tamano: 14.0,
+                color: [0, 0, 0],
+                fuente: Fuente::Dispositivo(indice),
+                negrita: false,
+                tapa: None,
+            },
+        }];
+        let base = pdf_de_prueba();
+        let salida = exportar(&base, &elementos).expect("exportar con fuente del dispositivo");
+        assert!(
+            salida.len() > base.len() + 20_000,
+            "el PDF debe incluir el archivo de la fuente"
+        );
+        let ruta = std::env::temp_dir().join(format!("editpdf-prueba-fuente-{indice}.pdf"));
+        std::fs::write(&ruta, &salida).expect("escribir");
+        let visor = Visor::abrir(&ruta).expect("el PDF exportado debe abrir");
+        let lineas = visor.lineas_texto(0);
+        assert!(
+            lineas.iter().any(|l| l.texto.contains("Hola")),
+            "el texto con la fuente incrustada debe leerse: {lineas:?}"
         );
         let _ = std::fs::remove_file(&ruta);
     }
