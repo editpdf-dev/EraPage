@@ -58,7 +58,7 @@ Las claves de firma se generan una vez con `cargo packager signer generate`. La 
 
 Las versiones se publican en GitHub Releases del repositorio público `editpdf-dev/EraPage` (`PROPIETARIO` y `REPOSITORIO` en `src/actualizacion.rs`).
 
-En `dist/` ya están el instalador `editpdf_1.1.0_x64-setup.exe`, su firma `.sig` y un `latest.json` listo para la versión 1.1.0. Hasta que se publiquen en la release `v1.1.0`, el botón «Buscar actualizaciones» no encontrará el manifiesto.
+La versión 1.1.0 ya está publicada en la release `v1.1.0` con el instalador `editpdf_1.1.0_x64-setup.exe`, su firma `.sig` y `latest.json`; en `dist/` quedan las copias generadas.
 
 Para publicar una versión:
 
