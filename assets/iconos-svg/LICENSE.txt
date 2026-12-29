@@ -1,0 +1,9 @@
+Iconos de la interfaz de EditPDF
+================================
+
+Los archivos SVG de esta carpeta son iconos de Font Awesome Free 7.3.1
+(https://fontawesome.com), usados bajo la licencia CC BY 4.0
+(https://creativecommons.org/licenses/by/4.0/).
+Copyright 2026 Fonticons, Inc.
+
+Licencia completa: https://fontawesome.com/license/free
