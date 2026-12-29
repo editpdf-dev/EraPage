@@ -72,13 +72,18 @@ impl Default for Ajustes {
     }
 }
 
-/// Archivo donde se guardan los ajustes.
-pub fn archivo_ajustes() -> Option<PathBuf> {
+/// Carpeta donde la app guarda sus datos (%APPDATA%\EditPDF).
+pub fn carpeta_datos() -> Option<PathBuf> {
     let base = std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .filter(|p| !p.as_os_str().is_empty())
         .or_else(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from))?;
-    Some(base.join("EditPDF").join(NOMBRE_ARCHIVO))
+    Some(base.join("EditPDF"))
+}
+
+/// Archivo donde se guardan los ajustes.
+pub fn archivo_ajustes() -> Option<PathBuf> {
+    Some(carpeta_datos()?.join(NOMBRE_ARCHIVO))
 }
 
 /// Lee los ajustes de un archivo. Lo que falte o no se entienda usa el valor por defecto.

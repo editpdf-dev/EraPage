@@ -15,6 +15,7 @@ use crate::iconos;
 use crate::paginas::{self, PaginaOrigen};
 use crate::recientes;
 use crate::tema::{self, Paleta, Tema};
+use crate::ventana::{self, Ventana};
 use crate::visor::{self, LineaTexto, Visor};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -57,6 +58,10 @@ pub struct App {
     aviso_t: f32,
     /// Ultimo texto del aviso, para que se pueda desvanecer al cerrarlo.
     aviso_texto: String,
+    /// Ultimo estado conocido de la ventana (maximizada, tamano y posicion).
+    ventana: Ventana,
+    /// Momento del ultimo cambio de ventana, para guardarlo cuando deje de cambiar.
+    ventana_cambio: Option<std::time::Instant>,
 }
 
 /// Ventana de herramienta abierta (organizar, convertir, comprimir).
@@ -216,6 +221,8 @@ impl App {
             busqueda: Busqueda::default(),
             aviso_t: 0.0,
             aviso_texto: String::new(),
+            ventana: ventana::cargar(),
+            ventana_cambio: None,
         };
         if let Some(ruta) = std::env::args_os().nth(1) {
             app.abrir(PathBuf::from(ruta));
@@ -225,6 +232,56 @@ impl App {
 
     fn paleta(&self) -> Paleta {
         Paleta::de(self.ajustes.tema)
+    }
+
+    /// Anota si la ventana esta maximizada, su tamano y su posicion.
+    /// Los guarda cuando los valores dejan de cambiar o al cerrar la ventana.
+    fn recordar_ventana(&mut self, ctx: &Context) {
+        let (maximizada, minimizada, interior, exterior, cierre) = ctx.input(|i| {
+            let v = i.viewport();
+            (
+                v.maximized,
+                v.minimized,
+                v.inner_rect,
+                v.outer_rect,
+                v.close_requested(),
+            )
+        });
+        let mut actual = self.ventana;
+        if let Some(m) = maximizada {
+            actual.maximizada = m;
+        }
+        // Maximizada o minimizada, el tamano y la posicion visibles no son los normales.
+        if maximizada != Some(true) && minimizada != Some(true) {
+            let zoom = ctx.zoom_factor();
+            if let Some(r) = interior
+                && r.width() > 0.0
+                && r.height() > 0.0
+            {
+                actual.ancho = (r.width() * zoom).round().max(ventana::ANCHO_MIN);
+                actual.alto = (r.height() * zoom).round().max(ventana::ALTO_MIN);
+            }
+            if let Some(r) = exterior
+                && r.min.x.is_finite()
+                && r.min.y.is_finite()
+            {
+                actual.posicion = Some(((r.min.x * zoom).round(), (r.min.y * zoom).round()));
+            }
+        }
+        if actual != self.ventana {
+            self.ventana = actual;
+            self.ventana_cambio = Some(std::time::Instant::now());
+        }
+        const PAUSA: std::time::Duration = std::time::Duration::from_millis(400);
+        if let Some(desde) = self.ventana_cambio {
+            let espera = PAUSA.saturating_sub(desde.elapsed());
+            if cierre || espera.is_zero() {
+                ventana::guardar(&self.ventana);
+                self.ventana_cambio = None;
+            } else {
+                ctx.request_repaint_after(espera);
+            }
+        }
     }
 
     /// Recoge el resultado de la busqueda o instalacion de actualizaciones.
@@ -3099,6 +3156,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.sondear_actualizacion(&ctx);
+        self.recordar_ventana(&ctx);
         let pal = self.paleta();
         if ctx.input(|i| i.viewport().close_requested())
             && !self.salir_confirmado

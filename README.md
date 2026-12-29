@@ -5,8 +5,8 @@
 **Edición y gestión de PDF.** Editor de PDF de escritorio para Windows, escrito en Rust con egui.
 Todo el procesamiento ocurre en tu equipo: la app no usa servicios externos.
 
-[![Descargar EraPage 1.1.0](https://img.shields.io/badge/Descargar-EraPage%201.1.0-6228AE?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/editpdf-dev/EraPage/releases/latest)
-[![Releases](https://img.shields.io/badge/Releases-v1.1.0-3B2A5A?style=for-the-badge&logo=github&logoColor=white)](https://github.com/editpdf-dev/EraPage/releases)
+[![Descargar EraPage 1.2.0](https://img.shields.io/badge/Descargar-EraPage%201.2.0-6228AE?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/editpdf-dev/EraPage/releases/latest)
+[![Releases](https://img.shields.io/badge/Releases-v1.2.0-3B2A5A?style=for-the-badge&logo=github&logoColor=white)](https://github.com/editpdf-dev/EraPage/releases)
 [![Licencia MIT](https://img.shields.io/badge/Licencia-MIT-2EA44F?style=for-the-badge&logo=opensourceinitiative&logoColor=white)](LICENSE)
 
 ---
@@ -32,8 +32,8 @@ EraPage es un editor de PDF que funciona sin conexión. Abre un archivo de tu eq
 
 EraPage funciona en Windows de 64 bits (Windows 10 u 11). No hace falta instalar Rust ni otros programas.
 
-1. **Descarga el instalador.** Pulsa el botón «Descargar EraPage 1.1.0» de arriba o abre la [página de versiones](https://github.com/editpdf-dev/EraPage/releases/latest) y, en «Assets», pulsa `editpdf_1.1.0_x64-setup.exe`.
-2. **Abre el archivo descargado.** Está en tu carpeta «Descargas». Haz doble clic en `editpdf_1.1.0_x64-setup.exe`.
+1. **Descarga el instalador.** Pulsa el botón «Descargar EraPage 1.2.0» de arriba o abre la [página de versiones](https://github.com/editpdf-dev/EraPage/releases/latest) y, en «Assets», pulsa `editpdf_1.2.0_x64-setup.exe`.
+2. **Abre el archivo descargado.** Está en tu carpeta «Descargas». Haz doble clic en `editpdf_1.2.0_x64-setup.exe`.
 3. **Si Windows muestra un aviso de seguridad** («Windows ha protegido tu PC»), pulsa «Más información» y después «Ejecutar de todas formas». El instalador no tiene un certificado de pago; por eso puede salir ese aviso.
 4. **Sigue el asistente.** Pulsa «Siguiente» en la bienvenida, elige la carpeta de instalación (o deja la que propone), elige la carpeta del menú Inicio y pulsa «Instalar». No pide permisos de administrador: se instala solo para tu usuario.
 5. **Termina.** Marca «Crear acceso directo en el escritorio» si quieres un acceso directo. Pulsa «Finalizar»; si dejas marcada la casilla para abrir la app, EraPage se inicia en ese momento.
@@ -78,7 +78,7 @@ EraPage is a PDF editor that works offline. Open a file from your computer, drag
 
 EraPage runs on 64-bit Windows (Windows 10 or 11). You do not need Rust or any other program.
 
-1. **Download the installer.** Click «Descargar EraPage 1.1.0» above or open the [releases page](https://github.com/editpdf-dev/EraPage/releases/latest) and, under «Assets», click `editpdf_1.1.0_x64-setup.exe`.
+1. **Download the installer.** Click «Descargar EraPage 1.2.0» above or open the [releases page](https://github.com/editpdf-dev/EraPage/releases/latest) and, under «Assets», click `editpdf_1.2.0_x64-setup.exe`.
 2. **Open the downloaded file** in your Downloads folder (double-click it).
 3. **If Windows shows a security warning**, click «Más información» and then «Ejecutar de todas formas». The installer has no paid certificate, so this warning may appear.
 4. **Follow the wizard:** Next, install folder, Start menu folder, Install. It installs for the current user only and does not ask for administrator rights.
