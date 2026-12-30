@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use chrono::{DateTime, Local};
+use crate::trf;
 
 /// Maximo de archivos que recuerda la lista.
 pub const MAXIMO: usize = 15;
@@ -59,7 +60,7 @@ pub fn leer_de(archivo: &Path) -> Vec<PathBuf> {
 pub fn escribir_en(archivo: &Path, lista: &[PathBuf]) -> Result<(), String> {
     if let Some(dir) = archivo.parent() {
         std::fs::create_dir_all(dir)
-            .map_err(|e| format!("No se pudo crear la carpeta de recientes: {e}"))?;
+            .map_err(|e| trf!("No se pudo crear la carpeta de recientes: {e}", "Could not create the recent list folder: {e}"))?;
     }
     let texto: String = lista
         .iter()
@@ -67,7 +68,7 @@ pub fn escribir_en(archivo: &Path, lista: &[PathBuf]) -> Result<(), String> {
         .map(|r| format!("{}\n", r.display()))
         .collect();
     std::fs::write(archivo, texto)
-        .map_err(|e| format!("No se pudo guardar la lista de recientes: {e}"))
+        .map_err(|e| trf!("No se pudo guardar la lista de recientes: {e}", "Could not save the recent list: {e}"))
 }
 
 /// Lista guardada de la app.

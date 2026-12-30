@@ -6,6 +6,7 @@ use std::sync::OnceLock;
 
 use eframe::egui::{ColorImage, Context, TextureHandle, TextureId, TextureOptions};
 use pdfium_render::prelude::{PdfColor, PdfDocument, PdfRenderConfig, Pdfium};
+use crate::{tr, trf};
 
 pub const ZOOM_MIN: f32 = 0.25;
 pub const ZOOM_MAX: f32 = 4.0;
@@ -21,9 +22,9 @@ pub fn pdfium() -> Result<&'static Pdfium, String> {
 
 fn iniciar() -> Result<&'static Pdfium, String> {
     let dll = buscar_dll()
-        .ok_or_else(|| "No se encontró pdfium.dll junto a la aplicación.".to_owned())?;
+        .ok_or_else(|| trf!("No se encontró pdfium.dll junto a la aplicación.", "pdfium.dll was not found next to the application."))?;
     let bindings = Pdfium::bind_to_library(&dll)
-        .map_err(|e| format!("No se pudo cargar PDFium: {e}"))?;
+        .map_err(|e| trf!("No se pudo cargar PDFium: {e}", "Could not load PDFium: {e}"))?;
     Ok(Box::leak(Box::new(Pdfium::new(bindings))))
 }
 
@@ -86,18 +87,18 @@ impl Visor {
         let pdfium = pdfium()?;
         let documento = pdfium
             .load_pdf_from_file(ruta, None)
-            .map_err(|_| "No se pudo abrir el PDF. Puede estar dañado o protegido con contraseña.".to_owned())?;
+            .map_err(|_| trf!("No se pudo abrir el PDF. Puede estar dañado o protegido con contraseña.", "Could not open the PDF. It may be damaged or password-protected."))?;
         let paginas = documento.pages().len().max(0) as usize;
         if paginas == 0 {
-            return Err("El PDF no tiene páginas.".to_owned());
+            return Err(trf!("El PDF no tiene páginas.", "The PDF has no pages."));
         }
         let bytes = std::fs::read(ruta)
-            .map_err(|e| format!("No se pudo leer el archivo: {e}"))?;
+            .map_err(|e| trf!("No se pudo leer el archivo: {e}", "Could not read the file: {e}"))?;
         let tamano = bytes.len() as u64;
         let nombre = ruta
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "documento.pdf".to_owned());
+            .unwrap_or_else(|| tr!("documento.pdf", "document.pdf").to_owned());
         Ok(Self {
             documento,
             bytes,
@@ -119,7 +120,7 @@ impl Visor {
             .documento
             .pages()
             .get(indice as i32)
-            .map_err(|e| format!("No se pudo leer la página {}: {e}", indice + 1))?;
+            .map_err(|e| trf!("No se pudo leer la página {}: {e}", "Could not read page {}: {e}", indice + 1))?;
         Ok((
             pagina.width().value.max(1.0),
             pagina.height().value.max(1.0),
@@ -131,16 +132,16 @@ impl Visor {
             .documento
             .pages()
             .get(indice as i32)
-            .map_err(|e| format!("No se pudo leer la página {}: {e}", indice + 1))?;
+            .map_err(|e| trf!("No se pudo leer la página {}: {e}", "Could not read page {}: {e}", indice + 1))?;
         let config = PdfRenderConfig::new()
             .set_target_width(ancho_px as i32)
             .set_clear_color(PdfColor::WHITE);
         let bitmap = pagina
             .render_with_config(&config)
-            .map_err(|e| format!("No se pudo dibujar la página {}: {e}", indice + 1))?;
+            .map_err(|e| trf!("No se pudo dibujar la página {}: {e}", "Could not draw page {}: {e}", indice + 1))?;
         let imagen = bitmap
             .as_image()
-            .map_err(|e| format!("No se pudo dibujar la página {}: {e}", indice + 1))?;
+            .map_err(|e| trf!("No se pudo dibujar la página {}: {e}", "Could not draw page {}: {e}", indice + 1))?;
         let rgba = imagen.into_rgba8();
         let (ancho, alto) = rgba.dimensions();
         Ok(ColorImage::from_rgba_unmultiplied(

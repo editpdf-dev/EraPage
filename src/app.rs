@@ -9,24 +9,38 @@ use eframe::egui::{
 use crate::actualizacion::{self, EstadoActualizacion};
 use crate::ajustes::{self, Ajustes, TamanoInterfaz};
 use crate::convertir::{self, FormatoImagen, Hoja};
-use crate::edicion::{Contenido, Editor, Fuente, Herramienta, Imagen, Tapa};
+use crate::edicion::{
+    Contenido, Editor, Esquina, Fuente, Herramienta, Imagen, Tapa, redimensionar_libre,
+    redimensionar_proporcional,
+};
 use crate::fuentes;
 use crate::guardar;
 use crate::iconos;
+use crate::idioma::{self, Idioma};
 use crate::novedades;
 use crate::paginas::{self, PaginaOrigen};
 use crate::recientes;
 use crate::tema::{self, Paleta, Tema};
 use crate::ventana::{self, Ventana};
 use crate::visor::{self, LineaTexto, Visor};
+use crate::{tr, trf};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const KOFI: &str = "https://ko-fi.com/editpdf06";
 const TITULO_APP: &str = "EraPage";
 /// Texto de la ventana «Acerca de».
-const DESCRIPCION: &str = "EraPage es un editor de PDF para Windows que funciona sin conexión. Abre un archivo de tu equipo y verás cada página tal como se imprime. Añade texto, imágenes o firmas, reescribe el texto que ya trae el PDF y organiza sus páginas: muévelas, gíralas, elimínalas o únelas. También convierte imágenes a PDF, exporta páginas como imágenes y comprime archivos. Todo ocurre en tu equipo: nada se envía a internet.";
+fn descripcion() -> &'static str {
+    tr!(
+        "EraPage es un editor de PDF para Windows que funciona sin conexión. Abre un archivo de tu equipo y verás cada página tal como se imprime. Añade texto, imágenes o firmas, reescribe el texto que ya trae el PDF y organiza sus páginas: muévelas, gíralas, elimínalas o únelas. También convierte imágenes a PDF, exporta páginas como imágenes y comprime archivos. Todo ocurre en tu equipo: nada se envía a internet.",
+        "EraPage is a PDF editor for Windows that works offline. Open a file from your computer and you will see every page exactly as it prints. Add text, images or signatures, rewrite the text already in the PDF and organize its pages: move, rotate, delete or merge them. You can also convert images to PDF, export pages as images and compress files. Everything happens on your computer: nothing is sent to the internet."
+    )
+}
 const ANCHO_CANVAS_FIRMA: f32 = 384.0;
 const ALTO_CANVAS_FIRMA: f32 = 150.0;
+/// Radio en pantalla de las asas que redimensionan una imagen seleccionada.
+const RADIO_ASA: f32 = 5.5;
+/// Distancia en pantalla para considerar que el puntero toca un asa.
+const RADIO_ASA_HIT: f32 = 11.0;
 
 pub struct App {
     ajustes: Ajustes,
@@ -135,6 +149,14 @@ struct Arrastre {
     orig_x: f32,
     orig_y: f32,
     registrado: bool,
+    redimension: Option<Redimension>,
+}
+
+/// Redimensionado en curso de una imagen seleccionada.
+struct Redimension {
+    esquina: Esquina,
+    orig_ancho: f32,
+    orig_alto: f32,
 }
 
 /// Accion que se ejecuta cuando el usuario decide sobre cambios sin guardar.
@@ -236,6 +258,7 @@ impl Mapa {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let ajustes = ajustes::cargar();
+        idioma::fijar(ajustes.idioma);
         tema::instalar_fuentes(&cc.egui_ctx);
         tema::aplicar(&cc.egui_ctx, ajustes.tema, ajustes.animaciones);
         cc.egui_ctx.set_zoom_factor(ajustes.tamano.escala());
@@ -348,7 +371,7 @@ impl App {
                 Ok(Err(mensaje)) => Some(EstadoActualizacion::Error(mensaje)),
                 Err(TryRecvError::Empty) => None,
                 Err(TryRecvError::Disconnected) => {
-                    Some(EstadoActualizacion::Error("La busqueda se interrumpio.".to_owned()))
+                    Some(EstadoActualizacion::Error(tr!("La búsqueda se interrumpió.", "The search was interrupted.").to_owned()))
                 }
             },
             EstadoActualizacion::Instalando(recibo) => match recibo.try_recv() {
@@ -356,7 +379,7 @@ impl App {
                 Ok(Err(mensaje)) => Some(EstadoActualizacion::Error(mensaje)),
                 Err(TryRecvError::Empty) => None,
                 Err(TryRecvError::Disconnected) => Some(EstadoActualizacion::Error(
-                    "La instalacion se interrumpio.".to_owned(),
+                    tr!("La instalación se interrumpió.", "The installation was interrupted.").to_owned(),
                 )),
             },
             EstadoActualizacion::Inactivo
@@ -378,6 +401,7 @@ impl App {
 
     /// Aplica tema, animaciones y tamano, y guarda los ajustes en disco.
     fn aplicar_ajustes(&mut self, ctx: &Context) {
+        idioma::fijar(self.ajustes.idioma);
         tema::aplicar(ctx, self.ajustes.tema, self.ajustes.animaciones);
         ctx.set_zoom_factor(self.ajustes.tamano.escala());
         ajustes::guardar(&self.ajustes);
@@ -393,8 +417,8 @@ impl App {
 
     fn elegir_pdf(&mut self, ctx: &Context) {
         if let Some(ruta) = rfd::FileDialog::new()
-            .add_filter("Documento PDF", &["pdf"])
-            .set_title("Abrir PDF")
+            .add_filter(tr!("Documento PDF", "PDF document"), &["pdf"])
+            .set_title(tr!("Abrir PDF", "Open PDF"))
             .pick_file()
         {
             self.abrir_con_aviso(ctx, ruta);
@@ -422,7 +446,7 @@ impl App {
 
     fn abrir_con_aviso(&mut self, ctx: &Context, ruta: PathBuf) {
         if !es_pdf(&ruta) {
-            self.aviso = Some("Solo se admiten archivos PDF.".to_owned());
+            self.aviso = Some(tr!("Solo se admiten archivos PDF.", "Only PDF files are accepted.").to_owned());
             return;
         }
         self.solicitar(ctx, AccionPendiente::Abrir(ruta));
@@ -448,12 +472,12 @@ impl App {
     /// primero pide confirmacion.
     fn abrir(&mut self, ruta: PathBuf) {
         if !es_pdf(&ruta) {
-            self.aviso = Some("Solo se admiten archivos PDF.".to_owned());
+            self.aviso = Some(tr!("Solo se admiten archivos PDF.", "Only PDF files are accepted.").to_owned());
             return;
         }
         if let Some(id) = self.ruta_abierta(&ruta) {
             self.mostrar_pestana(id);
-            self.aviso = Some("Ese PDF ya está abierto en una pestaña.".to_owned());
+            self.aviso = Some(tr!("Ese PDF ya está abierto en una pestaña.", "That PDF is already open in a tab.").to_owned());
             return;
         }
         if !self.editados_de_fondo().is_empty() {
@@ -620,7 +644,7 @@ impl App {
             .iter()
             .find(|d| d.id == id)
             .map(|d| d.visor.nombre.clone())
-            .unwrap_or_else(|| "el documento".to_owned())
+            .unwrap_or_else(|| tr!("el documento", "the document").to_owned())
     }
 
     /// Indica si algun documento abierto tiene cambios sin guardar.
@@ -671,8 +695,9 @@ impl App {
         };
         match resultado {
             Ok((nombre, respaldo)) => {
-                self.aviso = Some(format!(
+                self.aviso = Some(trf!(
                     "PDF guardado en {nombre}. Copia de respaldo: {}.",
+                    "PDF saved to {nombre}. Backup copy: {}.",
                     respaldo.display()
                 ));
                 true
@@ -724,9 +749,9 @@ impl App {
             Ok(total) => {
                 if manual {
                     self.aviso = Some(if total > 0 {
-                        format!("Se añadieron {total} fuentes del dispositivo.")
+                        trf!("Se añadieron {total} fuentes del dispositivo.", "Added {total} device fonts.")
                     } else {
-                        "No hay fuentes nuevas.".to_owned()
+                        tr!("No hay fuentes nuevas.", "There are no new fonts.").to_owned()
                     });
                 }
             }
@@ -769,8 +794,9 @@ impl App {
         let nombre = v.nombre.clone();
         match Self::escribir(v, &mut self.editor) {
             Ok(respaldo) => {
-                self.aviso = Some(format!(
+                self.aviso = Some(trf!(
                     "PDF guardado en {nombre}. Copia de respaldo: {}.",
+                    "PDF saved to {nombre}. Backup copy: {}.",
                     respaldo.display()
                 ));
                 true
@@ -790,12 +816,12 @@ impl App {
         let base = Path::new(&v.nombre)
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "documento".to_owned());
-        let sugerido = format!("{base}-editado.pdf");
+            .unwrap_or_else(|| tr!("documento", "document").to_owned());
+        let sugerido = trf!("{base}-editado.pdf", "{base}-edited.pdf");
         let Some(ruta) = rfd::FileDialog::new()
-            .add_filter("Documento PDF", &["pdf"])
+            .add_filter(tr!("Documento PDF", "PDF document"), &["pdf"])
             .set_file_name(&sugerido)
-            .set_title("Guardar PDF")
+            .set_title(tr!("Guardar PDF", "Save PDF"))
             .save_file()
         else {
             return false;
@@ -805,11 +831,11 @@ impl App {
                 Ok(()) => {
                     self.recordar(&ruta);
                     self.editor.modificado = false;
-                    self.aviso = Some(format!("PDF guardado en {}.", ruta.display()));
+                    self.aviso = Some(trf!("PDF guardado en {}.", "PDF saved to {}.", ruta.display()));
                     true
                 }
                 Err(e) => {
-                    self.aviso = Some(format!("No se pudo guardar el archivo: {e}"));
+                    self.aviso = Some(trf!("No se pudo guardar el archivo: {e}", "Could not save the file: {e}"));
                     false
                 }
             },
@@ -985,10 +1011,10 @@ impl App {
         let mut ir_anterior = false;
         ui.horizontal_centered(|ui| {
             ui.add_space(4.0);
-            ui.label(RichText::new("Buscar").color(pal.tinta_suave));
+            ui.label(RichText::new(tr!("Buscar", "Find")).color(pal.tinta_suave));
             let respuesta = ui.add(
                 egui::TextEdit::singleline(&mut self.busqueda.consulta)
-                    .hint_text("Texto a buscar")
+                    .hint_text(tr!("Texto a buscar", "Text to find"))
                     .desired_width(240.0),
             );
             if self.busqueda.enfocar {
@@ -1012,9 +1038,14 @@ impl App {
             let total = self.busqueda.resultados.len();
             if !self.busqueda.consulta.trim().is_empty() {
                 let texto = if total == 0 {
-                    "Sin coincidencias".to_owned()
+                    tr!("Sin coincidencias", "No matches").to_owned()
                 } else {
-                    format!("{} de {}", self.busqueda.indice + 1, total)
+                    trf!(
+                        "{} de {}",
+                        "{} of {}",
+                        self.busqueda.indice + 1,
+                        total
+                    )
                 };
                 ui.label(
                     RichText::new(texto)
@@ -1024,19 +1055,29 @@ impl App {
             }
             if ui
                 .add_enabled(total > 0, egui::Button::new("‹").small())
-                .on_hover_text("Coincidencia anterior (Mayús+Intro)")
+                .on_hover_text(tr!(
+                    "Coincidencia anterior (Mayús+Intro)",
+                    "Previous match (Shift+Enter)"
+                ))
                 .clicked()
             {
                 ir_anterior = true;
             }
             if ui
                 .add_enabled(total > 0, egui::Button::new("›").small())
-                .on_hover_text("Coincidencia siguiente (Intro)")
+                .on_hover_text(tr!(
+                    "Coincidencia siguiente (Intro)",
+                    "Next match (Enter)"
+                ))
                 .clicked()
             {
                 ir_siguiente = true;
             }
-            if ui.small_button("Cerrar").on_hover_text("Cerrar búsqueda (Esc)").clicked() {
+            if ui
+                .small_button(tr!("Cerrar", "Close"))
+                .on_hover_text(tr!("Cerrar búsqueda (Esc)", "Close search (Esc)"))
+                .clicked()
+            {
                 cerrar = true;
             }
         });
@@ -1050,253 +1091,401 @@ impl App {
     }
 
     fn barra_superior(&mut self, ctx: &Context, ui: &mut Ui, pal: &Paleta) {
-        ui.horizontal_centered(|ui| {
-            ui.label(
-                RichText::new(TITULO_APP)
-                    .font(FontId::new(17.0, tema::familia_seminegrita()))
-                    .color(pal.tinta),
-            );
-            ui.add_space(14.0);
+        // La barra se divide en dos zonas fijas: la izquierda para el titulo, los menus
+        // y «Guardar», y la esquina derecha para el boton de tema y el de ajustes.
+        // Cada boton tiene su propio rectangulo: no se solapan ni cambian de sitio.
+        const ANCHO_BOTON: f32 = 32.0;
+        const SEPARACION: f32 = 4.0;
+        let pantalla = ui.max_rect();
+        let ancho_derecha = ANCHO_BOTON * 2.0 + SEPARACION + 6.0;
+        let derecha = Rect::from_min_max(
+            pos2(pantalla.right() - ancho_derecha, pantalla.top()),
+            pantalla.right_bottom(),
+        );
+        let izquierda = Rect::from_min_max(
+            pantalla.left_top(),
+            pos2(derecha.left() - 6.0, pantalla.bottom()),
+        );
 
-            let visible = self.visor.is_some() && !self.en_menu;
-            if visible
-                && ui
-                    .button("‹ Menú")
-                    .on_hover_text("Volver al menú y dejar el documento abierto en segundo plano")
-                    .clicked()
-            {
-                self.en_menu = true;
-                self.herramienta = None;
-                self.arrastre = None;
-                self.aviso_fondo = None;
-            }
-            ui.add_space(6.0);
-
-            let hay_visor = visible;
-            let hay_seleccion = visible && self.editor.seleccionado.is_some();
-            egui::MenuBar::new().ui(ui, |ui| {
-                ui.menu_button("Archivo", |ui| {
-                    if ui.add(egui::Button::new("Abrir PDF…")).clicked() {
-                        ui.close();
-                        self.elegir_pdf(ctx);
-                    }
-                    if ui
-                        .add_enabled(hay_visor, egui::Button::new("Guardar\tCtrl S"))
-                        .clicked()
-                    {
-                        ui.close();
-                        self.guardar();
-                    }
-                    if ui
-                        .add_enabled(
-                            hay_visor,
-                            egui::Button::new("Guardar como…\tCtrl Mayús S"),
-                        )
-                        .clicked()
-                    {
-                        ui.close();
-                        self.guardar_como();
-                    }
-                    if ui
-                        .add_enabled(hay_visor, egui::Button::new("Cerrar archivo"))
-                        .clicked()
-                    {
-                        ui.close();
-                        self.solicitar(ctx, AccionPendiente::CerrarArchivo);
-                    }
-                    ui.separator();
-                    if ui.add(egui::Button::new("Ajustes…")).clicked() {
-                        ui.close();
-                        self.ajustes_abierto = true;
-                    }
-                    if ui.add(egui::Button::new("Salir")).clicked() {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    }
-                });
-                ui.menu_button("Editar", |ui| {
-                    if ui
-                        .add_enabled(
-                            hay_visor && self.editor.puede_deshacer(),
-                            egui::Button::new("Deshacer\tCtrl Z"),
-                        )
-                        .clicked()
-                    {
-                        ui.close();
-                        self.editor.deshacer();
-                    }
-                    if ui
-                        .add_enabled(
-                            hay_visor && self.editor.puede_rehacer(),
-                            egui::Button::new("Rehacer\tCtrl Y"),
-                        )
-                        .clicked()
-                    {
-                        ui.close();
-                        self.editor.rehacer();
-                    }
-                    ui.separator();
-                    if ui
-                        .add_enabled(hay_seleccion, egui::Button::new("Eliminar elemento\tSupr"))
-                        .clicked()
-                    {
-                        ui.close();
-                        self.editor.eliminar_seleccionado();
-                    }
-                });
-                ui.menu_button("Ver", |ui| {
-                    if ui
-                        .add_enabled(hay_visor, egui::Button::new("Buscar…\tCtrl F"))
-                        .clicked()
-                    {
-                        ui.close();
-                        self.abrir_busqueda();
-                    }
-                    ui.separator();
-                    if ui
-                        .add_enabled(hay_visor, egui::Button::new("Aumentar zoom\tCtrl +"))
-                        .clicked()
-                    {
-                        ui.close();
-                        if let Some(v) = self.visor.as_mut() {
-                            v.acercar();
-                        }
-                    }
-                    if ui
-                        .add_enabled(hay_visor, egui::Button::new("Reducir zoom\tCtrl −"))
-                        .clicked()
-                    {
-                        ui.close();
-                        if let Some(v) = self.visor.as_mut() {
-                            v.alejar();
-                        }
-                    }
-                    if ui
-                        .add_enabled(hay_visor, egui::Button::new("Tamaño real\tCtrl 0"))
-                        .clicked()
-                    {
-                        ui.close();
-                        if let Some(v) = self.visor.as_mut() {
-                            v.zoom_real();
-                        }
-                    }
-                    if ui
-                        .add_enabled(hay_visor, egui::Button::new("Ajustar a la ventana\tCtrl 9"))
-                        .clicked()
-                    {
-                        ui.close();
-                        if let Some(v) = self.visor.as_mut() {
-                            v.ajustar_a_ventana();
-                        }
-                    }
-                    ui.separator();
-                    if ui
-                        .add(egui::Button::selectable(self.ajustes.tema == Tema::Claro, "Tema claro"))
-                        .clicked()
-                    {
-                        self.cambiar_tema(ctx, Tema::Claro);
-                    }
-                    if ui
-                        .add(egui::Button::selectable(self.ajustes.tema == Tema::Oscuro, "Tema oscuro"))
-                        .clicked()
-                    {
-                        self.cambiar_tema(ctx, Tema::Oscuro);
-                    }
-                    ui.separator();
-                    if ui.add(egui::Button::new("Ajustes…")).clicked() {
-                        ui.close();
-                        self.ajustes_abierto = true;
-                    }
-                });
-                ui.menu_button("Herramientas", |ui| {
-                    if ui
-                        .add_enabled(hay_visor, egui::Button::new("Organizar páginas…"))
-                        .on_hover_text("Reordenar, girar, eliminar y unir páginas")
-                        .clicked()
-                    {
-                        ui.close();
-                        self.abrir_organizar();
-                    }
-                    if ui.add(egui::Button::new("Imágenes a PDF…")).clicked() {
-                        ui.close();
-                        self.herramienta = Some(HerramientaAbierta::ImagenesAPdf(ImagenesAPdf {
-                            rutas: Vec::new(),
-                            hoja: Hoja::A4,
-                        }));
-                    }
-                    if ui.add(egui::Button::new("PDF a imágenes…")).clicked() {
-                        ui.close();
-                        self.abrir_pdf_a_imagenes();
-                    }
-                    if ui.add(egui::Button::new("Comprimir PDF…")).clicked() {
-                        ui.close();
-                        self.abrir_comprimir();
-                    }
-                });
-                ui.menu_button("Ayuda", |ui| {
-                    if ui.add(egui::Button::new("Notas de parches")).clicked() {
-                        ui.close();
-                        self.novedades_abierto = true;
-                    }
-                    ui.separator();
-                    if ui.add(egui::Button::new("Donar con Ko-fi")).clicked() {
-                        ui.close();
-                        if open::that(KOFI).is_err() {
-                            self.aviso = Some(format!(
-                                "No se pudo abrir el navegador. El enlace es {KOFI}"
-                            ));
-                        }
-                    }
-                    if ui
-                        .add(egui::Button::new(format!("Acerca de {TITULO_APP}")))
-                        .clicked()
-                    {
-                        ui.close();
-                        self.acerca_de = true;
-                    }
-                });
-            });
-
-            ui.add_space(6.0);
-            let editado = self.editor.modificado && self.visor.is_some();
-            let mut boton = egui::Button::new(RichText::new("Guardar").color(if editado {
-                pal.sobre_acento
-            } else {
-                pal.tinta
-            }));
-            if editado {
-                boton = boton.fill(pal.acento).stroke(Stroke::NONE);
-            }
-            if ui
-                .add_enabled(editado, boton)
-                .on_hover_text("Guardar los cambios del PDF en su archivo (Ctrl+S)")
-                .on_disabled_hover_text("No hay cambios sin guardar")
-                .clicked()
-            {
-                self.guardar();
-            }
-
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let alterno = self.ajustes.tema.alterno();
-                let texto_ayuda = format!("Cambiar a tema {}", alterno.nombre());
-                let icono = match self.ajustes.tema {
-                    Tema::Claro => iconos::Icono::Luna,
-                    Tema::Oscuro => iconos::Icono::Sol,
-                };
-                if boton_icono(&mut self.iconos, ctx, ui, pal, icono, &texto_ayuda) {
-                    self.cambiar_tema(ctx, alterno);
-                }
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(derecha)
+                .layout(Layout::right_to_left(Align::Center)),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = SEPARACION;
                 if boton_icono(
                     &mut self.iconos,
                     ctx,
                     ui,
                     pal,
                     iconos::Icono::Engranaje,
-                    "Ajustes (Ctrl ,)",
+                    tr!("Ajustes (Ctrl ,)", "Settings (Ctrl ,)"),
                 ) {
                     self.ajustes_abierto = true;
                 }
-            });
-        });
+                // Un solo boton: muestra el modo al que se cambia y alterna con un clic.
+                let (icono, alterno, ayuda) = match self.ajustes.tema {
+                    Tema::Claro => (
+                        iconos::Icono::Luna,
+                        Tema::Oscuro,
+                        tr!("Cambiar a modo oscuro", "Switch to dark mode"),
+                    ),
+                    Tema::Oscuro => (
+                        iconos::Icono::Sol,
+                        Tema::Claro,
+                        tr!("Cambiar a modo claro", "Switch to light mode"),
+                    ),
+                };
+                if boton_icono(&mut self.iconos, ctx, ui, pal, icono, ayuda) {
+                    self.cambiar_tema(ctx, alterno);
+                }
+            },
+        );
+
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(izquierda)
+                .layout(Layout::left_to_right(Align::Center)),
+            |ui| {
+                ui.set_clip_rect(izquierda);
+                ui.label(
+                    RichText::new(TITULO_APP)
+                        .font(FontId::new(17.0, tema::familia_seminegrita()))
+                        .color(pal.tinta),
+                );
+                ui.add_space(14.0);
+
+                let visible = self.visor.is_some() && !self.en_menu;
+                if visible
+                    && ui
+                        .button(tr!("‹ Menú", "‹ Menu"))
+                        .on_hover_text(tr!(
+                            "Volver al menú y dejar el documento abierto en segundo plano",
+                            "Return to the menu and leave the document open in the background"
+                        ))
+                        .clicked()
+                {
+                    self.en_menu = true;
+                    self.herramienta = None;
+                    self.arrastre = None;
+                    self.aviso_fondo = None;
+                }
+                ui.add_space(6.0);
+
+                let hay_visor = visible;
+                let hay_seleccion = visible && self.editor.seleccionado.is_some();
+                egui::MenuBar::new().ui(ui, |ui| {
+                    ui.menu_button(tr!("Archivo", "File"), |ui| {
+                        if ui
+                            .add(egui::Button::new(tr!("Abrir PDF…", "Open PDF…")))
+                            .clicked()
+                        {
+                            ui.close();
+                            self.elegir_pdf(ctx);
+                        }
+                        if ui
+                            .add_enabled(
+                                hay_visor,
+                                egui::Button::new(tr!("Guardar\tCtrl S", "Save\tCtrl S")),
+                            )
+                            .clicked()
+                        {
+                            ui.close();
+                            self.guardar();
+                        }
+                        if ui
+                            .add_enabled(
+                                hay_visor,
+                                egui::Button::new(tr!(
+                                    "Guardar como…\tCtrl Mayús S",
+                                    "Save as…\tCtrl Shift S"
+                                )),
+                            )
+                            .clicked()
+                        {
+                            ui.close();
+                            self.guardar_como();
+                        }
+                        if ui
+                            .add_enabled(
+                                hay_visor,
+                                egui::Button::new(tr!("Cerrar archivo", "Close file")),
+                            )
+                            .clicked()
+                        {
+                            ui.close();
+                            self.solicitar(ctx, AccionPendiente::CerrarArchivo);
+                        }
+                        ui.separator();
+                        if ui
+                            .add(egui::Button::new(tr!("Ajustes…", "Settings…")))
+                            .clicked()
+                        {
+                            ui.close();
+                            self.ajustes_abierto = true;
+                        }
+                        if ui.add(egui::Button::new(tr!("Salir", "Exit"))).clicked() {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                    });
+                    ui.menu_button(tr!("Editar", "Edit"), |ui| {
+                        if ui
+                            .add_enabled(
+                                hay_visor && self.editor.puede_deshacer(),
+                                egui::Button::new(tr!("Deshacer\tCtrl Z", "Undo\tCtrl Z")),
+                            )
+                            .clicked()
+                        {
+                            ui.close();
+                            self.editor.deshacer();
+                        }
+                        if ui
+                            .add_enabled(
+                                hay_visor && self.editor.puede_rehacer(),
+                                egui::Button::new(tr!("Rehacer\tCtrl Y", "Redo\tCtrl Y")),
+                            )
+                            .clicked()
+                        {
+                            ui.close();
+                            self.editor.rehacer();
+                        }
+                        ui.separator();
+                        if ui
+                            .add_enabled(
+                                hay_seleccion,
+                                egui::Button::new(tr!(
+                                    "Eliminar elemento\tSupr",
+                                    "Delete element\tDel"
+                                )),
+                            )
+                            .clicked()
+                        {
+                            ui.close();
+                            self.editor.eliminar_seleccionado();
+                        }
+                    });
+                    ui.menu_button(tr!("Ver", "View"), |ui| {
+                        if ui
+                            .add_enabled(
+                                hay_visor,
+                                egui::Button::new(tr!("Buscar…\tCtrl F", "Find…\tCtrl F")),
+                            )
+                            .clicked()
+                        {
+                            ui.close();
+                            self.abrir_busqueda();
+                        }
+                        ui.separator();
+                        if ui
+                            .add_enabled(
+                                hay_visor,
+                                egui::Button::new(tr!(
+                                    "Aumentar zoom\tCtrl +",
+                                    "Zoom in\tCtrl +"
+                                )),
+                            )
+                            .clicked()
+                        {
+                            ui.close();
+                            if let Some(v) = self.visor.as_mut() {
+                                v.acercar();
+                            }
+                        }
+                        if ui
+                            .add_enabled(
+                                hay_visor,
+                                egui::Button::new(tr!(
+                                    "Reducir zoom\tCtrl −",
+                                    "Zoom out\tCtrl −"
+                                )),
+                            )
+                            .clicked()
+                        {
+                            ui.close();
+                            if let Some(v) = self.visor.as_mut() {
+                                v.alejar();
+                            }
+                        }
+                        if ui
+                            .add_enabled(
+                                hay_visor,
+                                egui::Button::new(tr!(
+                                    "Tamaño real\tCtrl 0",
+                                    "Actual size\tCtrl 0"
+                                )),
+                            )
+                            .clicked()
+                        {
+                            ui.close();
+                            if let Some(v) = self.visor.as_mut() {
+                                v.zoom_real();
+                            }
+                        }
+                        if ui
+                            .add_enabled(
+                                hay_visor,
+                                egui::Button::new(tr!(
+                                    "Ajustar a la ventana\tCtrl 9",
+                                    "Fit to window\tCtrl 9"
+                                )),
+                            )
+                            .clicked()
+                        {
+                            ui.close();
+                            if let Some(v) = self.visor.as_mut() {
+                                v.ajustar_a_ventana();
+                            }
+                        }
+                        ui.separator();
+                        if ui
+                            .add(egui::Button::selectable(
+                                self.ajustes.tema == Tema::Claro,
+                                tr!("Tema claro", "Light theme"),
+                            ))
+                            .clicked()
+                        {
+                            self.cambiar_tema(ctx, Tema::Claro);
+                        }
+                        if ui
+                            .add(egui::Button::selectable(
+                                self.ajustes.tema == Tema::Oscuro,
+                                tr!("Tema oscuro", "Dark theme"),
+                            ))
+                            .clicked()
+                        {
+                            self.cambiar_tema(ctx, Tema::Oscuro);
+                        }
+                        ui.separator();
+                        if ui
+                            .add(egui::Button::new(tr!("Ajustes…", "Settings…")))
+                            .clicked()
+                        {
+                            ui.close();
+                            self.ajustes_abierto = true;
+                        }
+                    });
+                    ui.menu_button(tr!("Herramientas", "Tools"), |ui| {
+                        if ui
+                            .add_enabled(
+                                hay_visor,
+                                egui::Button::new(tr!(
+                                    "Organizar páginas…",
+                                    "Organize pages…"
+                                )),
+                            )
+                            .on_hover_text(tr!(
+                                "Reordenar, girar, eliminar y unir páginas",
+                                "Reorder, rotate, delete and merge pages"
+                            ))
+                            .clicked()
+                        {
+                            ui.close();
+                            self.abrir_organizar();
+                        }
+                        if ui
+                            .add(egui::Button::new(tr!(
+                                "Imágenes a PDF…",
+                                "Images to PDF…"
+                            )))
+                            .clicked()
+                        {
+                            ui.close();
+                            self.herramienta =
+                                Some(HerramientaAbierta::ImagenesAPdf(ImagenesAPdf {
+                                    rutas: Vec::new(),
+                                    hoja: Hoja::A4,
+                                }));
+                        }
+                        if ui
+                            .add(egui::Button::new(tr!(
+                                "PDF a imágenes…",
+                                "PDF to images…"
+                            )))
+                            .clicked()
+                        {
+                            ui.close();
+                            self.abrir_pdf_a_imagenes();
+                        }
+                        if ui
+                            .add(egui::Button::new(tr!(
+                                "Comprimir PDF…",
+                                "Compress PDF…"
+                            )))
+                            .clicked()
+                        {
+                            ui.close();
+                            self.abrir_comprimir();
+                        }
+                    });
+                    ui.menu_button(tr!("Ayuda", "Help"), |ui| {
+                        if ui
+                            .add(egui::Button::new(tr!(
+                                "Notas de parches",
+                                "Release notes"
+                            )))
+                            .clicked()
+                        {
+                            ui.close();
+                            self.novedades_abierto = true;
+                        }
+                        ui.separator();
+                        if ui
+                            .add(egui::Button::new(tr!(
+                                "Donar con Ko-fi",
+                                "Donate with Ko-fi"
+                            )))
+                            .clicked()
+                        {
+                            ui.close();
+                            if open::that(KOFI).is_err() {
+                                self.aviso = Some(trf!(
+                                    "No se pudo abrir el navegador. El enlace es {KOFI}",
+                                    "Could not open the browser. The link is {KOFI}"
+                                ));
+                            }
+                        }
+                        if ui
+                            .add(egui::Button::new(trf!(
+                                "Acerca de {}",
+                                "About {}",
+                                TITULO_APP
+                            )))
+                            .clicked()
+                        {
+                            ui.close();
+                            self.acerca_de = true;
+                        }
+                    });
+                });
+
+                ui.add_space(6.0);
+                let editado = self.editor.modificado && self.visor.is_some();
+                let mut boton = egui::Button::new(RichText::new(tr!("Guardar", "Save")).color(
+                    if editado {
+                        pal.sobre_acento
+                    } else {
+                        pal.tinta
+                    },
+                ));
+                if editado {
+                    boton = boton.fill(pal.acento).stroke(Stroke::NONE);
+                }
+                if ui
+                    .add_enabled(editado, boton)
+                    .on_hover_text(tr!(
+                        "Guardar los cambios del PDF en su archivo (Ctrl+S)",
+                        "Save the PDF changes to its file (Ctrl+S)"
+                    ))
+                    .on_disabled_hover_text(tr!(
+                        "No hay cambios sin guardar",
+                        "There are no unsaved changes"
+                    ))
+                    .clicked()
+                {
+                    self.guardar();
+                }
+            },
+        );
     }
 
     /// Pestanas de los PDF abiertos, con su boton de cerrar y el de abrir otra.
@@ -1304,43 +1493,61 @@ impl App {
         let mut cambiar: Option<u64> = None;
         let mut cerrar: Option<u64> = None;
         let mut abrir = false;
-        ScrollArea::horizontal()
-            .id_salt("pestanas")
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    for id in self.orden.clone() {
-                        let activa = id == self.id_activo && !self.en_menu;
-                        let editado = self.editado(id);
-                        let nombre = self.nombre_pestana(id);
-                        let texto = if editado {
-                            format!("{nombre} •")
-                        } else {
-                            nombre
-                        };
-                        let boton = egui::Button::selectable(activa, texto);
-                        if ui.add(boton).on_hover_text("Ver esta pestaña").clicked() {
-                            cambiar = Some(id);
-                        }
-                        if ui
-                            .add(egui::Button::new("×").small())
-                            .on_hover_text("Cerrar pestaña")
-                            .clicked()
-                        {
-                            cerrar = Some(id);
-                        }
-                        ui.add_space(2.0);
-                    }
-                    if ui
-                        .add(egui::Button::new("+").small())
-                        .on_hover_text("Abrir otro PDF en una pestaña nueva (Ctrl+O)")
-                        .clicked()
-                    {
-                        abrir = true;
-                    }
-                });
-            });
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            // La lista de pestanas tiene su propio ancho: nunca llega al boton «+».
+            const ANCHO_MAS: f32 = 34.0;
+            let ancho_lista = (ui.available_width() - ANCHO_MAS - 6.0).max(80.0);
+            ui.allocate_ui_with_layout(
+                vec2(ancho_lista, ui.available_height()),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ScrollArea::horizontal()
+                        .id_salt("pestanas")
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.horizontal_centered(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                for id in self.orden.clone() {
+                                    let activa = id == self.id_activo && !self.en_menu;
+                                    let editado = self.editado(id);
+                                    let nombre = self.nombre_pestana(id);
+                                    let texto = texto_pestana(&nombre, editado);
+                                    if ui
+                                        .add(egui::Button::selectable(activa, texto))
+                                        .on_hover_text(format!(
+                                            "{}\n{}",
+                                            nombre,
+                                            tr!("Ver esta pestaña", "View this tab")
+                                        ))
+                                        .clicked()
+                                    {
+                                        cambiar = Some(id);
+                                    }
+                                    if ui
+                                        .add(egui::Button::new("×").small())
+                                        .on_hover_text(tr!("Cerrar pestaña", "Close tab"))
+                                        .clicked()
+                                    {
+                                        cerrar = Some(id);
+                                    }
+                                    ui.add_space(2.0);
+                                }
+                            });
+                        });
+                },
+            );
+            if ui
+                .add(egui::Button::new("+").small())
+                .on_hover_text(tr!(
+                    "Abrir otro PDF en una pestaña nueva (Ctrl+O)",
+                    "Open another PDF in a new tab (Ctrl+O)"
+                ))
+                .clicked()
+            {
+                abrir = true;
+            }
+        });
         if let Some(id) = cerrar {
             self.solicitar(ctx, AccionPendiente::CerrarPestana(id));
         } else if let Some(id) = cambiar {
@@ -1354,33 +1561,16 @@ impl App {
         let visible = self.visor.is_some() && !self.en_menu;
         ui.horizontal_centered(|ui| {
             ui.add_space(4.0);
-            let izquierda = if let Some(v) = self.visor.as_ref().filter(|_| visible) {
-                let editado = if self.editor.modificado { "  ·  Editado" } else { "" };
-                format!("{}  ·  {}{}", v.nombre, formato_tamano(v.tamano), editado)
-            } else if self.en_menu {
-                "Menú".to_owned()
-            } else {
-                "Ningún archivo abierto".to_owned()
-            };
-            ui.label(
-                RichText::new(izquierda)
-                    .font(FontId::new(12.5, FontFamily::Monospace))
-                    .color(pal.tinta_suave),
-            );
+            // Los controles de pagina y zoom se colocan primero, a la derecha.
+            // El nombre del archivo solo usa el espacio que sobra y se recorta.
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(4.0);
-                ui.label(
-                    RichText::new("Procesamiento local: nada sale de tu equipo")
-                        .font(FontId::new(12.5, FontFamily::Monospace))
-                        .color(pal.tinta_suave),
-                );
                 if visible
                     && let Some(v) = self.visor.as_mut()
                 {
-                    ui.separator();
                     if ui
                         .add_enabled(v.pagina + 1 < v.paginas, egui::Button::new("›").small())
-                        .on_hover_text("Página siguiente (Av Pág)")
+                        .on_hover_text(tr!("Página siguiente (Av Pág)", "Next page (PgDown)"))
                         .clicked()
                     {
                         v.siguiente();
@@ -1392,7 +1582,7 @@ impl App {
                     );
                     if ui
                         .add_enabled(v.pagina > 0, egui::Button::new("‹").small())
-                        .on_hover_text("Página anterior (Re Pág)")
+                        .on_hover_text(tr!("Página anterior (Re Pág)", "Previous page (PgUp)"))
                         .clicked()
                     {
                         v.anterior();
@@ -1400,7 +1590,7 @@ impl App {
                     ui.separator();
                     if ui
                         .add(egui::Button::new("+").small())
-                        .on_hover_text("Acercar (Ctrl +)")
+                        .on_hover_text(tr!("Acercar (Ctrl +)", "Zoom in (Ctrl +)"))
                         .clicked()
                     {
                         v.acercar();
@@ -1412,19 +1602,46 @@ impl App {
                     );
                     if ui
                         .add(egui::Button::new("−").small())
-                        .on_hover_text("Alejar (Ctrl −)")
+                        .on_hover_text(tr!("Alejar (Ctrl −)", "Zoom out (Ctrl −)"))
                         .clicked()
                     {
                         v.alejar();
                     }
                     if ui
-                        .add_enabled(!v.ajustar, egui::Button::new("Ajustar").small())
-                        .on_hover_text("Ajustar a la ventana (Ctrl 9)")
+                        .add_enabled(!v.ajustar, egui::Button::new(tr!("Ajustar", "Fit")).small())
+                        .on_hover_text(tr!(
+                            "Ajustar a la ventana (Ctrl 9)",
+                            "Fit to window (Ctrl 9)"
+                        ))
                         .clicked()
                     {
                         v.ajustar_a_ventana();
                     }
+                    ui.separator();
                 }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    let izquierda = if let Some(v) = self.visor.as_ref().filter(|_| visible) {
+                        let editado = if self.editor.modificado {
+                            tr!("  ·  Editado", "  ·  Edited")
+                        } else {
+                            ""
+                        };
+                        format!("{}  ·  {}{}", v.nombre, formato_tamano(v.tamano), editado)
+                    } else if self.en_menu {
+                        tr!("Menú", "Menu").to_owned()
+                    } else {
+                        tr!("Ningún archivo abierto", "No file open").to_owned()
+                    };
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&izquierda)
+                                .font(FontId::new(12.5, FontFamily::Monospace))
+                                .color(pal.tinta_suave),
+                        )
+                        .truncate(),
+                    )
+                    .on_hover_text(izquierda);
+                });
             });
         });
     }
@@ -1459,7 +1676,53 @@ impl App {
                     self.editor.herramienta = h;
                 }
             }
+            ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
+                self.boton_guardar_herramientas(ui, pal);
+            });
         });
+    }
+
+    /// Boton de guardar al final de la barra de herramientas: cuadrado
+    /// coloreado con el icono de descarga. Solo se activa si hay cambios.
+    fn boton_guardar_herramientas(&mut self, ui: &mut Ui, pal: &Paleta) {
+        let editado = self.editor.modificado && self.visor.is_some();
+        let (rect, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
+        let pintor = ui.painter().clone();
+        let t_hover = ui.ctx().animate_bool(resp.id.with("hover"), resp.hovered() && editado);
+        let fondo = if editado {
+            mezclar(pal.acento, Color32::WHITE, 0.14 * t_hover)
+        } else {
+            pal.control_hover
+        };
+        pintor.rect_filled(rect, egui::CornerRadius::same(7), fondo);
+        let color = if editado {
+            pal.sobre_acento
+        } else {
+            pal.tinta_suave
+        };
+        let icono_rect = Rect::from_center_size(rect.center(), Vec2::splat(22.0));
+        self.iconos.dibujar(
+            ui.ctx(),
+            &pintor,
+            icono_rect,
+            iconos::Icono::Descargar,
+            color,
+        );
+        let ayuda = if editado {
+            tr!(
+                "Guardar los cambios del PDF en su archivo (Ctrl+S)",
+                "Save the PDF changes to its file (Ctrl+S)"
+            )
+        } else {
+            tr!("No hay cambios sin guardar", "There are no unsaved changes")
+        };
+        let respuesta = resp.on_hover_text(ayuda);
+        if editado && respuesta.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if editado && respuesta.clicked() {
+            self.guardar();
+        }
     }
 
     fn panel_miniaturas(&mut self, ctx: &Context, ui: &mut Ui, pal: &Paleta) {
@@ -1674,6 +1937,23 @@ impl App {
             });
     }
 
+    /// Esquina de la imagen seleccionada que esta bajo el punto de pantalla, si hay una.
+    fn asa_bajo_puntero(&self, mapa: &Mapa, pagina: usize, pantalla: Pos2) -> Option<(u64, Esquina)> {
+        let id = self.editor.seleccionado?;
+        let el = self.editor.elemento(id)?;
+        if el.pagina != pagina || !matches!(&el.contenido, Contenido::Imagen { .. }) {
+            return None;
+        }
+        let (x0, y0, x1, y1) = el.caja();
+        for esquina in Esquina::TODAS {
+            let (px, py) = esquina.punto(x0, y0, x1 - x0, y1 - y0);
+            if mapa.a_pantalla(px, py).distance(pantalla) <= RADIO_ASA_HIT {
+                return Some((id, esquina));
+            }
+        }
+        None
+    }
+
     fn capa_edicion(
         &mut self,
         ctx: &Context,
@@ -1760,6 +2040,21 @@ impl App {
                     Stroke::new(1.5, pal.acento),
                     egui::StrokeKind::Outside,
                 );
+                // Asas circulares en las esquinas para redimensionar la imagen.
+                if self.editor.herramienta == Herramienta::Seleccionar
+                    && matches!(&el.contenido, Contenido::Imagen { .. })
+                {
+                    for esquina in Esquina::TODAS {
+                        let (px, py) = esquina.punto(x0, y0, x1 - x0, y1 - y0);
+                        let centro = mapa.a_pantalla(px, py);
+                        painter.circle_filled(centro, RADIO_ASA, pal.acento);
+                        painter.circle_stroke(
+                            centro,
+                            RADIO_ASA,
+                            Stroke::new(1.5, Color32::WHITE),
+                        );
+                    }
+                }
             }
         }
 
@@ -1795,7 +2090,12 @@ impl App {
         if let Some(p) = puntero {
             match herramienta {
                 Herramienta::Seleccionar => {
-                    if self.editor.tope_en(pagina, p.x, p.y).is_some() {
+                    let sobre_asa = ctx
+                        .input(|i| i.pointer.hover_pos())
+                        .and_then(|pos| self.asa_bajo_puntero(mapa, pagina, pos));
+                    if let Some((_, esquina)) = sobre_asa {
+                        ctx.set_cursor_icon(cursor_esquina(esquina));
+                    } else if self.editor.tope_en(pagina, p.x, p.y).is_some() {
                         ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
                 }
@@ -1816,7 +2116,27 @@ impl App {
             Herramienta::Seleccionar => {
                 if resp.drag_started_by(egui::PointerButton::Primary) {
                     if let Some(p) = puntero {
-                        if let Some(id) = self.editor.tope_en(pagina, p.x, p.y) {
+                        let asa = ctx
+                            .input(|i| i.pointer.interact_pos())
+                            .and_then(|pos| self.asa_bajo_puntero(mapa, pagina, pos));
+                        if let Some((id, esquina)) = asa {
+                            self.editor.seleccionado = Some(id);
+                            if let Some(el) = self.editor.elemento(id) {
+                                let (x0, y0, x1, y1) = el.caja();
+                                self.arrastre = Some(Arrastre {
+                                    id,
+                                    origen: p,
+                                    orig_x: el.x,
+                                    orig_y: el.y,
+                                    registrado: false,
+                                    redimension: Some(Redimension {
+                                        esquina,
+                                        orig_ancho: x1 - x0,
+                                        orig_alto: y1 - y0,
+                                    }),
+                                });
+                            }
+                        } else if let Some(id) = self.editor.tope_en(pagina, p.x, p.y) {
                             self.editor.seleccionado = Some(id);
                             if let Some(el) = self.editor.elemento(id) {
                                 self.arrastre = Some(Arrastre {
@@ -1825,6 +2145,7 @@ impl App {
                                     orig_x: el.x,
                                     orig_y: el.y,
                                     registrado: false,
+                                    redimension: None,
                                 });
                             }
                         } else {
@@ -1850,10 +2171,43 @@ impl App {
                             self.editor.registrar();
                         }
                         if let Some(a) = &self.arrastre {
-                            let dx = p.x - a.origen.x;
-                            let dy = p.y - a.origen.y;
-                            self.editor
-                                .mover_sin_registrar(a.id, a.orig_x + dx, a.orig_y + dy);
+                            if let Some(r) = &a.redimension {
+                                // Shift, o la casilla «Mantener proporción» desactivada,
+                                // permiten estirar ancho y alto por separado.
+                                let libre = ctx.input(|i| i.modifiers.shift)
+                                    || !self.aspecto_bloqueado;
+                                let (nx, ny, nw, nh) = if libre {
+                                    redimensionar_libre(
+                                        a.orig_x,
+                                        a.orig_y,
+                                        r.orig_ancho,
+                                        r.orig_alto,
+                                        r.esquina,
+                                        p.x,
+                                        p.y,
+                                    )
+                                } else {
+                                    redimensionar_proporcional(
+                                        a.orig_x,
+                                        a.orig_y,
+                                        r.orig_ancho,
+                                        r.orig_alto,
+                                        r.esquina,
+                                        p.x,
+                                        p.y,
+                                    )
+                                };
+                                self.editor
+                                    .redimensionar_sin_registrar(a.id, nx, ny, nw, nh);
+                            } else {
+                                let dx = p.x - a.origen.x;
+                                let dy = p.y - a.origen.y;
+                                self.editor.mover_sin_registrar(
+                                    a.id,
+                                    a.orig_x + dx,
+                                    a.orig_y + dy,
+                                );
+                            }
                         }
                     }
                 if resp.drag_stopped() || ctx.input(|i| i.pointer.any_released()) {
@@ -1898,7 +2252,7 @@ impl App {
                             p.x,
                             p.y,
                             Contenido::Texto {
-                                texto: "Texto nuevo".to_owned(),
+                                texto: tr!("Texto nuevo", "New text").to_owned(),
                                 tamano: 14.0,
                                 color: [0, 0, 0],
                                 fuente: Fuente::Sans,
@@ -1929,8 +2283,8 @@ impl App {
 
     fn elegir_imagen(&mut self, ctx: &Context, pagina: usize, p: Pos2) {
         let Some(ruta) = rfd::FileDialog::new()
-            .add_filter("Imagen", &["png", "jpg", "jpeg"])
-            .set_title("Elegir imagen")
+            .add_filter(tr!("Imagen", "Image"), &["png", "jpg", "jpeg"])
+            .set_title(tr!("Elegir imagen", "Choose image"))
             .pick_file()
         else {
             return;
@@ -1938,7 +2292,7 @@ impl App {
         let bytes = match std::fs::read(&ruta) {
             Ok(b) => b,
             Err(e) => {
-                self.aviso = Some(format!("No se pudo leer la imagen: {e}"));
+                self.aviso = Some(trf!("No se pudo leer la imagen: {e}", "Could not read the image: {e}"));
                 return;
             }
         };
@@ -2014,7 +2368,7 @@ impl App {
 
     fn contenido_propiedades(&mut self, ui: &mut Ui, pal: &Paleta, id: u64, el: crate::edicion::Elemento) {
         ui.label(
-            RichText::new("Propiedades")
+            RichText::new(tr!("Propiedades", "Properties"))
                 .font(FontId::new(15.0, tema::familia_seminegrita()))
                 .color(pal.tinta),
         );
@@ -2029,7 +2383,7 @@ impl App {
                 mut negrita,
                 tapa,
             } => {
-                ui.label(RichText::new("Texto").color(pal.tinta_suave).small());
+                ui.label(RichText::new(tr!("Texto", "Text")).color(pal.tinta_suave).small());
                 let original = texto_actual.clone();
                 let resp = ui.add(
                     egui::TextEdit::multiline(&mut texto_actual)
@@ -2050,7 +2404,7 @@ impl App {
                 }
                 ui.add_space(8.0);
 
-                ui.label(RichText::new("Fuente").color(pal.tinta_suave).small());
+                ui.label(RichText::new(tr!("Fuente", "Font")).color(pal.tinta_suave).small());
                 let mut nueva_fuente = fuente;
                 let dispositivo = fuentes::entradas();
                 egui::ComboBox::from_id_salt("fuente_elemento")
@@ -2063,7 +2417,7 @@ impl App {
                         if !dispositivo.is_empty() {
                             ui.separator();
                             ui.label(
-                                RichText::new("Fuentes del dispositivo")
+                                RichText::new(tr!("Fuentes del dispositivo", "Device fonts"))
                                     .small()
                                     .color(pal.tinta_suave),
                             );
@@ -2089,12 +2443,12 @@ impl App {
                 let ctx_ui = ui.ctx().clone();
                 ui.horizontal(|ui| {
                     if ui
-                        .small_button("Añadir fuente…")
-                        .on_hover_text("Elegir un archivo de fuente .ttf de tu equipo")
+                        .small_button(tr!("Añadir fuente…", "Add font…"))
+                        .on_hover_text(tr!("Elegir un archivo de fuente .ttf de tu equipo", "Choose a .ttf font file from your computer"))
                         .clicked()
                         && let Some(ruta) = rfd::FileDialog::new()
-                            .add_filter("Fuente TrueType", &["ttf"])
-                            .set_title("Añadir fuente")
+                            .add_filter(tr!("Fuente TrueType", "TrueType font"), &["ttf"])
+                            .set_title(tr!("Añadir fuente", "Add font"))
                             .pick_file()
                     {
                         match fuentes::agregar(&ruta) {
@@ -2103,14 +2457,14 @@ impl App {
                                     tema::registrar_fuente(&ctx_ui, indice, &datos);
                                 }
                                 self.aviso =
-                                    Some(format!("Fuente añadida: {}.", fuentes::nombre(indice)));
+                                    Some(trf!("Fuente añadida: {}.", "Font added: {}.", fuentes::nombre(indice)));
                             }
                             Err(e) => self.aviso = Some(e),
                         }
                     }
                     if ui
-                        .small_button("Sincronizar")
-                        .on_hover_text("Buscar las fuentes instaladas en este equipo")
+                        .small_button(tr!("Sincronizar", "Sync"))
+                        .on_hover_text(tr!("Buscar las fuentes instaladas en este equipo", "Find the fonts installed on this computer"))
                         .clicked()
                     {
                         self.sincronizar_fuentes(&ctx_ui, true);
@@ -2119,7 +2473,7 @@ impl App {
                 ui.add_space(6.0);
 
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Tamaño").color(pal.tinta_suave).small());
+                    ui.label(RichText::new(tr!("Tamaño", "Size")).color(pal.tinta_suave).small());
                     let resp = ui.add(
                         egui::DragValue::new(&mut tamano)
                             .range(4.0..=200.0)
@@ -2137,9 +2491,9 @@ impl App {
                     }
                 });
                 if fuente.es_dispositivo() {
-                    ui.add_enabled(false, egui::Checkbox::new(&mut negrita, "Negrita"))
-                        .on_disabled_hover_text("La fuente elegida ya tiene su propio estilo.");
-                } else if ui.checkbox(&mut negrita, "Negrita").changed() {
+                    ui.add_enabled(false, egui::Checkbox::new(&mut negrita, tr!("Negrita", "Bold")))
+                        .on_disabled_hover_text(tr!("La fuente elegida ya tiene su propio estilo.", "The chosen font already has its own style."));
+                } else if ui.checkbox(&mut negrita, tr!("Negrita", "Bold")).changed() {
                     let nuevo = negrita;
                     self.editor.cambiar(id, |e| {
                         if let Contenido::Texto { negrita, .. } = &mut e.contenido {
@@ -2150,7 +2504,7 @@ impl App {
                 ui.add_space(4.0);
 
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Color").color(pal.tinta_suave).small());
+                    ui.label(RichText::new(tr!("Color", "Color")).color(pal.tinta_suave).small());
                     if ui.color_edit_button_srgb(&mut color).changed() {
                         let nuevo = color;
                         self.editor.cambiar(id, |e| {
@@ -2191,16 +2545,16 @@ impl App {
                 if tapa.is_some() {
                     ui.add_space(8.0);
                     ui.label(
-                        RichText::new("Tapa sobre el texto original")
+                        RichText::new(tr!("Tapa sobre el texto original", "Cover over the original text"))
                             .color(pal.tinta_suave)
                             .small(),
                     );
                     ui.label(
-                        RichText::new("El texto original sigue dentro del archivo.")
+                        RichText::new(tr!("El texto original sigue dentro del archivo.", "The original text is still inside the file."))
                             .small()
                             .color(pal.tinta_suave),
                     );
-                    if ui.button("Quitar tapa").clicked() {
+                    if ui.button(tr!("Quitar tapa", "Remove cover")).clicked() {
                         self.editor.cambiar(id, |e| {
                             if let Contenido::Texto { tapa, .. } = &mut e.contenido {
                                 *tapa = None;
@@ -2214,13 +2568,13 @@ impl App {
                 mut ancho,
                 mut alto,
             } => {
-                ui.label(RichText::new("Imagen").color(pal.tinta_suave).small());
+                ui.label(RichText::new(tr!("Imagen", "Image")).color(pal.tinta_suave).small());
                 let proporcion = match &el.contenido {
                     Contenido::Imagen { imagen, .. } => imagen.proporcion(),
                     _ => 1.0,
                 };
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Ancho").color(pal.tinta_suave).small());
+                    ui.label(RichText::new(tr!("Ancho", "Width")).color(pal.tinta_suave).small());
                     let ra = ui.add(
                         egui::DragValue::new(&mut ancho)
                             .range(4.0..=2000.0)
@@ -2242,7 +2596,7 @@ impl App {
                     }
                 });
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Alto").color(pal.tinta_suave).small());
+                    ui.label(RichText::new(tr!("Alto", "Height")).color(pal.tinta_suave).small());
                     let rb = ui.add(
                         egui::DragValue::new(&mut alto)
                             .range(4.0..=2000.0)
@@ -2263,7 +2617,7 @@ impl App {
                         });
                     }
                 });
-                ui.checkbox(&mut self.aspecto_bloqueado, "Mantener proporción");
+                ui.checkbox(&mut self.aspecto_bloqueado, tr!("Mantener proporción", "Keep proportions"));
                 ui.add_space(6.0);
 
                 let mut x = el.x;
@@ -2297,7 +2651,7 @@ impl App {
         ui.add_space(14.0);
         if ui
             .add(
-                egui::Button::new(RichText::new("Eliminar").color(pal.acento))
+                egui::Button::new(RichText::new(tr!("Eliminar", "Delete")).color(pal.acento))
                     .corner_radius(egui::CornerRadius::same(6)),
             )
             .clicked()
@@ -2312,14 +2666,17 @@ impl App {
         }
         let mut abierta = true;
         let mut usar = false;
-        egui::Window::new("Firma")
+        egui::Window::new(tr!("Firma", "Signature"))
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .open(&mut abierta)
             .show(ctx, |ui| {
                 ui.set_width(ANCHO_CANVAS_FIRMA);
-                ui.label("Dibuja tu firma con el ratón.");
+                ui.label(tr!(
+                    "Dibuja tu firma con el ratón.",
+                    "Draw your signature with the mouse."
+                ));
                 ui.add_space(6.0);
                 let (rect, resp) = ui.allocate_exact_size(
                     vec2(ANCHO_CANVAS_FIRMA, ALTO_CANVAS_FIRMA),
@@ -2356,7 +2713,7 @@ impl App {
                 }
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Limpiar").clicked() {
+                    if ui.button(tr!("Limpiar", "Clear")).clicked() {
                         self.firma.limpiar();
                     }
                     let puede = self.firma.tiene_tinta();
@@ -2364,7 +2721,8 @@ impl App {
                         .add_enabled(
                             puede,
                             egui::Button::new(
-                                RichText::new("Usar firma").color(pal.sobre_acento),
+                                RichText::new(tr!("Usar firma", "Use signature"))
+                                    .color(pal.sobre_acento),
                             )
                             .fill(pal.acento)
                             .stroke(Stroke::NONE),
@@ -2396,7 +2754,7 @@ impl App {
         ui.painter().text(
             pos2(centro.x, y),
             Align2::CENTER_CENTER,
-            "Abre un PDF para empezar",
+            tr!("Abre un PDF para empezar", "Open a PDF to start"),
             FontId::new(26.0, tema::familia_seminegrita()),
             pal.tinta,
         );
@@ -2404,7 +2762,7 @@ impl App {
         ui.painter().text(
             pos2(centro.x, y),
             Align2::CENTER_CENTER,
-            "Arrastra un archivo aquí o elígelo desde tu equipo.",
+            tr!("Arrastra un archivo aquí o elígelo desde tu equipo.", "Drag a file here or choose one from your computer."),
             FontId::new(14.5, FontFamily::Proportional),
             pal.tinta_suave,
         );
@@ -2412,7 +2770,7 @@ impl App {
         ui.painter().text(
             pos2(centro.x, y),
             Align2::CENTER_CENTER,
-            "Nada sale de tu PC.",
+            tr!("Nada sale de tu PC.", "Nothing leaves your PC."),
             FontId::new(14.5, FontFamily::Proportional),
             pal.tinta_suave,
         );
@@ -2440,7 +2798,7 @@ impl App {
         pintor.text(
             boton_rect.center(),
             Align2::CENTER_CENTER,
-            "Abrir PDF…",
+            tr!("Abrir PDF…", "Open PDF…"),
             FontId::new(15.0, tema::familia_media()),
             pal.sobre_acento,
         );
@@ -2470,7 +2828,7 @@ impl App {
         ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
             ui.vertical_centered(|ui| {
                 ui.label(
-                    RichText::new("Recientes")
+                    RichText::new(tr!("Recientes", "Recent"))
                         .font(FontId::new(13.0, tema::familia_seminegrita()))
                         .color(pal.tinta_suave),
                 );
@@ -2526,7 +2884,7 @@ impl App {
                                 iconos::Icono::Quitar,
                                 pal.tinta_suave,
                             );
-                            let resp_quitar = resp_quitar.on_hover_text("Quitar de la lista");
+                            let resp_quitar = resp_quitar.on_hover_text(tr!("Quitar de la lista", "Remove from list"));
 
                             // Nombre y datos, recortados para no pisar la x.
                             let recorte = Rect::from_min_max(
@@ -2545,12 +2903,13 @@ impl App {
                             let fecha = r
                                 .modificado
                                 .map(recientes::fecha_local)
-                                .unwrap_or_else(|| "fecha desconocida".to_owned());
+                                .unwrap_or_else(|| tr!("fecha desconocida", "unknown date").to_owned());
                             texto.text(
                                 pos2(x, rect.top() + 32.0),
                                 Align2::LEFT_CENTER,
-                                format!(
+                                trf!(
                                     "PDF  ·  {}  ·  Editado {}",
+                                    "PDF  ·  {}  ·  Edited {}",
                                     formato_tamano(r.tamano),
                                     fecha
                                 ),
@@ -2603,7 +2962,7 @@ impl App {
         capa.text(
             pantalla.center(),
             Align2::CENTER_CENTER,
-            "Suelta el PDF para abrirlo",
+            tr!("Suelta el PDF para abrirlo", "Drop the PDF to open it"),
             FontId::new(24.0, tema::familia_seminegrita()),
             pal.tinta,
         );
@@ -2631,14 +2990,14 @@ impl App {
 
     fn abrir_pdf_a_imagenes(&mut self) {
         let Some(ruta) = rfd::FileDialog::new()
-            .add_filter("Documento PDF", &["pdf"])
-            .set_title("Elegir PDF para convertir a imágenes")
+            .add_filter(tr!("Documento PDF", "PDF document"), &["pdf"])
+            .set_title(tr!("Elegir PDF para convertir a imágenes", "Choose PDF to convert to images"))
             .pick_file()
         else {
             return;
         };
         let resultado = std::fs::read(&ruta)
-            .map_err(|e| format!("No se pudo leer el archivo: {e}"))
+            .map_err(|e| trf!("No se pudo leer el archivo: {e}", "Could not read the file: {e}"))
             .and_then(|bytes| {
                 paginas::contar_paginas(&bytes)?;
                 Ok(bytes)
@@ -2649,7 +3008,7 @@ impl App {
                     nombre: ruta
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| "documento.pdf".to_owned()),
+                        .unwrap_or_else(|| tr!("documento.pdf", "document.pdf").to_owned()),
                     bytes,
                     formato: FormatoImagen::Png,
                     escala: 2.0,
@@ -2661,14 +3020,14 @@ impl App {
 
     fn abrir_comprimir(&mut self) {
         let Some(ruta) = rfd::FileDialog::new()
-            .add_filter("Documento PDF", &["pdf"])
-            .set_title("Elegir PDF para comprimir")
+            .add_filter(tr!("Documento PDF", "PDF document"), &["pdf"])
+            .set_title(tr!("Elegir PDF para comprimir", "Choose PDF to compress"))
             .pick_file()
         else {
             return;
         };
         let resultado = std::fs::read(&ruta)
-            .map_err(|e| format!("No se pudo leer el archivo: {e}"))
+            .map_err(|e| trf!("No se pudo leer el archivo: {e}", "Could not read the file: {e}"))
             .and_then(|bytes| {
                 paginas::contar_paginas(&bytes)?;
                 Ok(bytes)
@@ -2679,7 +3038,7 @@ impl App {
                     nombre: ruta
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| "documento.pdf".to_owned()),
+                        .unwrap_or_else(|| tr!("documento.pdf", "document.pdf").to_owned()),
                     bytes,
                     calidad: 70,
                     lado_max: 1600,
@@ -2719,7 +3078,7 @@ impl App {
         abierta: &mut bool,
     ) {
         let mut cerrar = false;
-        egui::Window::new("Organizar páginas")
+        egui::Window::new(tr!("Organizar páginas", "Organize pages"))
             .open(abierta)
             .collapsible(false)
             .resizable(true)
@@ -2727,16 +3086,16 @@ impl App {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     if ui
-                        .button("Añadir PDF…")
-                        .on_hover_text("Añade las páginas de otro PDF al final")
+                        .button(tr!("Añadir PDF…", "Add PDF…"))
+                        .on_hover_text(tr!("Añade las páginas de otro PDF al final", "Add the pages of another PDF at the end"))
                         .clicked()
                         && let Some(ruta) = rfd::FileDialog::new()
-                            .add_filter("Documento PDF", &["pdf"])
-                            .set_title("Añadir PDF")
+                            .add_filter(tr!("Documento PDF", "PDF document"), &["pdf"])
+                            .set_title(tr!("Añadir PDF", "Add PDF"))
                             .pick_file()
                     {
                         let leido = std::fs::read(&ruta)
-                            .map_err(|e| format!("No se pudo leer el archivo: {e}"))
+                            .map_err(|e| trf!("No se pudo leer el archivo: {e}", "Could not read the file: {e}"))
                             .and_then(|bytes| {
                                 let n = paginas::contar_paginas(&bytes)?;
                                 Ok((bytes, n))
@@ -2748,7 +3107,7 @@ impl App {
                                 estado.extras_nombres.push(
                                     ruta.file_name()
                                         .map(|s| s.to_string_lossy().into_owned())
-                                        .unwrap_or_else(|| "PDF añadido".to_owned()),
+                                        .unwrap_or_else(|| tr!("PDF añadido", "Added PDF").to_owned()),
                                 );
                                 for pagina in 0..n {
                                     let id = self.siguiente_id;
@@ -2765,8 +3124,8 @@ impl App {
                         }
                     }
                     if ui
-                        .button("Restablecer")
-                        .on_hover_text("Vuelve al PDF abierto, sin cambios")
+                        .button(tr!("Restablecer", "Reset"))
+                        .on_hover_text(tr!("Vuelve al PDF abierto, sin cambios", "Return to the open PDF, without changes"))
                         .clicked()
                     {
                         estado.extras.clear();
@@ -2785,13 +3144,13 @@ impl App {
                         }
                     }
                     ui.label(
-                        RichText::new(format!("{} páginas", estado.paginas.len()))
+                        RichText::new(trf!("{} páginas", "{} pages", estado.paginas.len()))
                             .color(pal.tinta_suave),
                     );
                 });
                 ui.add_space(6.0);
                 ui.label(
-                    RichText::new("Gira, mueve o quita páginas con los botones. Al guardar se crea un PDF nuevo.")
+                    RichText::new(tr!("Gira, mueve o quita páginas con los botones. Al guardar se crea un PDF nuevo.", "Rotate, move or remove pages with the buttons. Saving creates a new PDF."))
                         .small()
                         .color(pal.tinta_suave),
                 );
@@ -2847,16 +3206,16 @@ impl App {
                                                     .extras_nombres
                                                     .get(documento - 1)
                                                     .map(|s| s.as_str())
-                                                    .unwrap_or("PDF añadido");
+                                                    .unwrap_or(tr!("PDF añadido", "Added PDF"));
                                                 pintor.text(
                                                     rect.center(),
                                                     Align2::CENTER_CENTER,
-                                                    format!("{nombre}\nPDF añadido"),
+                                                    trf!("{nombre}\nPDF añadido", "{nombre}\nAdded PDF"),
                                                     FontId::new(10.5, FontFamily::Proportional),
                                                     pal.tinta_suave,
                                                 );
                                             }
-                                            let mut etiqueta = format!("Pág. {}", indice + 1);
+                                            let mut etiqueta = trf!("Pág. {}", "Page {}", indice + 1);
                                             if rotacion != 0 {
                                                 etiqueta.push_str(&format!("  ·  {rotacion}°"));
                                             }
@@ -2866,29 +3225,29 @@ impl App {
                                                     .color(pal.tinta),
                                             );
                                             ui.horizontal(|ui| {
-                                                if ui.small_button("⟲").on_hover_text("Girar a la izquierda").clicked() {
+                                                if ui.small_button("⟲").on_hover_text(tr!("Girar a la izquierda", "Rotate left")).clicked() {
                                                     cambio = Some((indice, AccionPagina::Girar(-90)));
                                                 }
-                                                if ui.small_button("⟳").on_hover_text("Girar a la derecha").clicked() {
+                                                if ui.small_button("⟳").on_hover_text(tr!("Girar a la derecha", "Rotate right")).clicked() {
                                                     cambio = Some((indice, AccionPagina::Girar(90)));
                                                 }
                                                 if ui
                                                     .add_enabled(indice > 0, egui::Button::new("←").small())
-                                                    .on_hover_text("Mover antes")
+                                                    .on_hover_text(tr!("Mover antes", "Move earlier"))
                                                     .clicked()
                                                 {
                                                     cambio = Some((indice, AccionPagina::Mover(-1)));
                                                 }
                                                 if ui
                                                     .add_enabled(indice + 1 < total, egui::Button::new("→").small())
-                                                    .on_hover_text("Mover después")
+                                                    .on_hover_text(tr!("Mover después", "Move later"))
                                                     .clicked()
                                                 {
                                                     cambio = Some((indice, AccionPagina::Mover(1)));
                                                 }
                                                 if ui
                                                     .add_enabled(total > 1, egui::Button::new("✕").small())
-                                                    .on_hover_text("Quitar página")
+                                                    .on_hover_text(tr!("Quitar página", "Remove page"))
                                                     .clicked()
                                                 {
                                                     cambio = Some((indice, AccionPagina::Quitar));
@@ -2928,19 +3287,19 @@ impl App {
                         .visor
                         .as_ref()
                         .map(|v| nombre_base(&v.nombre))
-                        .unwrap_or_else(|| "documento".to_owned());
+                        .unwrap_or_else(|| tr!("documento", "document").to_owned());
                     if ui
-                        .add_enabled(!estado.paginas.is_empty(), egui::Button::new("Guardar como PDF…"))
+                        .add_enabled(!estado.paginas.is_empty(), egui::Button::new(tr!("Guardar como PDF…", "Save as PDF…")))
                         .clicked()
                         && let Some(ruta) = rfd::FileDialog::new()
-                            .add_filter("Documento PDF", &["pdf"])
-                            .set_file_name(format!("{base}-organizado.pdf"))
-                            .set_title("Guardar PDF organizado")
+                            .add_filter(tr!("Documento PDF", "PDF document"), &["pdf"])
+                            .set_file_name(trf!("{base}-organizado.pdf", "{base}-organized.pdf"))
+                            .set_title(tr!("Guardar PDF organizado", "Save organized PDF"))
                             .save_file()
                     {
                         let resultado = (|| -> Result<(), String> {
                             let Some(v) = self.visor.as_ref() else {
-                                return Err("No hay ningún PDF abierto.".to_owned());
+                                return Err(tr!("No hay ningún PDF abierto.", "No PDF is open.").to_owned());
                             };
                             let mut docs = vec![v.bytes.clone()];
                             docs.extend(estado.extras.iter().cloned());
@@ -2955,17 +3314,17 @@ impl App {
                                 .collect();
                             let bytes = paginas::componer(&docs, &pedidas)?;
                             std::fs::write(&ruta, bytes)
-                                .map_err(|e| format!("No se pudo guardar el archivo: {e}"))
+                                .map_err(|e| trf!("No se pudo guardar el archivo: {e}", "Could not save the file: {e}"))
                         })();
                         match resultado {
                             Ok(()) => {
-                                self.aviso = Some(format!("PDF guardado en {}.", ruta.display()));
+                                self.aviso = Some(trf!("PDF guardado en {}.", "PDF saved to {}.", ruta.display()));
                                 cerrar = true;
                             }
                             Err(e) => self.aviso = Some(e),
                         }
                     }
-                    if ui.button("Cerrar").clicked() {
+                    if ui.button(tr!("Cerrar", "Close")).clicked() {
                         cerrar = true;
                     }
                 });
@@ -2983,7 +3342,7 @@ impl App {
         abierta: &mut bool,
     ) {
         let mut cerrar = false;
-        egui::Window::new("Imágenes a PDF")
+        egui::Window::new(tr!("Imágenes a PDF", "Images to PDF"))
             .open(abierta)
             .collapsible(false)
             .resizable(false)
@@ -2991,23 +3350,23 @@ impl App {
             .show(ctx, |ui| {
                 ui.set_width(430.0);
                 ui.label(
-                    RichText::new("Crea un PDF con una página por imagen (PNG o JPG).")
+                    RichText::new(tr!("Crea un PDF con una página por imagen (PNG o JPG).", "Create a PDF with one page per image (PNG or JPG)."))
                         .small()
                         .color(pal.tinta_suave),
                 );
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Elegir imágenes…").clicked()
+                    if ui.button(tr!("Elegir imágenes…", "Choose images…")).clicked()
                         && let Some(rutas) = rfd::FileDialog::new()
-                            .add_filter("Imágenes", &["png", "jpg", "jpeg"])
-                            .add_filter("Todos los archivos", &["*"])
-                            .set_title("Elegir imágenes")
+                            .add_filter(tr!("Imágenes", "Images"), &["png", "jpg", "jpeg"])
+                            .add_filter(tr!("Todos los archivos", "All files"), &["*"])
+                            .set_title(tr!("Elegir imágenes", "Choose images"))
                             .pick_files()
                     {
                         estado.rutas = rutas;
                     }
                     if ui
-                        .add_enabled(!estado.rutas.is_empty(), egui::Button::new("Vaciar lista"))
+                        .add_enabled(!estado.rutas.is_empty(), egui::Button::new(tr!("Vaciar lista", "Clear list")))
                         .clicked()
                     {
                         estado.rutas.clear();
@@ -3015,7 +3374,7 @@ impl App {
                 });
                 ui.add_space(6.0);
                 if estado.rutas.is_empty() {
-                    ui.label(RichText::new("Ninguna imagen elegida.").color(pal.tinta_suave));
+                    ui.label(RichText::new(tr!("Ninguna imagen elegida.", "No image chosen.")).color(pal.tinta_suave));
                 } else {
                     ScrollArea::vertical().max_height(170.0).show(ui, |ui| {
                         for ruta in &estado.rutas {
@@ -3033,46 +3392,46 @@ impl App {
                 ui.add_space(8.0);
                 egui::ComboBox::from_id_salt("hoja_imagenes_a_pdf")
                     .selected_text(match estado.hoja {
-                        Hoja::A4 => "Hoja A4",
-                        Hoja::Imagen => "Tamaño de la imagen",
+                        Hoja::A4 => tr!("Hoja A4", "A4 page"),
+                        Hoja::Imagen => tr!("Tamaño de la imagen", "Image size"),
                     })
                     .width(220.0)
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut estado.hoja, Hoja::A4, "Hoja A4");
-                        ui.selectable_value(&mut estado.hoja, Hoja::Imagen, "Tamaño de la imagen");
+                        ui.selectable_value(&mut estado.hoja, Hoja::A4, tr!("Hoja A4", "A4 page"));
+                        ui.selectable_value(&mut estado.hoja, Hoja::Imagen, tr!("Tamaño de la imagen", "Image size"));
                     });
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     if ui
-                        .add_enabled(!estado.rutas.is_empty(), egui::Button::new("Crear PDF…"))
+                        .add_enabled(!estado.rutas.is_empty(), egui::Button::new(tr!("Crear PDF…", "Create PDF…")))
                         .clicked()
                         && let Some(ruta) = rfd::FileDialog::new()
-                            .add_filter("Documento PDF", &["pdf"])
-                            .set_file_name("imagenes.pdf")
-                            .set_title("Guardar PDF")
+                            .add_filter(tr!("Documento PDF", "PDF document"), &["pdf"])
+                            .set_file_name(tr!("imagenes.pdf", "images.pdf"))
+                            .set_title(tr!("Guardar PDF", "Save PDF"))
                             .save_file()
                     {
                         let resultado = (|| -> Result<(), String> {
                             let mut imagenes = Vec::with_capacity(estado.rutas.len());
                             for r in &estado.rutas {
                                 imagenes.push(std::fs::read(r).map_err(|e| {
-                                    format!("No se pudo leer {}: {e}", r.display())
+                                    trf!("No se pudo leer {}: {e}", "Could not read {}: {e}", r.display())
                                 })?);
                             }
                             let bytes = convertir::imagenes_a_pdf(&imagenes, estado.hoja)?;
                             std::fs::write(&ruta, bytes)
-                                .map_err(|e| format!("No se pudo guardar el archivo: {e}"))
+                                .map_err(|e| trf!("No se pudo guardar el archivo: {e}", "Could not save the file: {e}"))
                         })();
                         match resultado {
                             Ok(()) => {
                                 self.aviso =
-                                    Some(format!("PDF creado en {}.", ruta.display()));
+                                    Some(trf!("PDF creado en {}.", "PDF created at {}.", ruta.display()));
                                 cerrar = true;
                             }
                             Err(e) => self.aviso = Some(e),
                         }
                     }
-                    if ui.button("Cerrar").clicked() {
+                    if ui.button(tr!("Cerrar", "Close")).clicked() {
                         cerrar = true;
                     }
                 });
@@ -3090,7 +3449,7 @@ impl App {
         abierta: &mut bool,
     ) {
         let mut cerrar = false;
-        egui::Window::new("PDF a imágenes")
+        egui::Window::new(tr!("PDF a imágenes", "PDF to images"))
             .open(abierta)
             .collapsible(false)
             .resizable(false)
@@ -3100,47 +3459,47 @@ impl App {
                 ui.label(format!("{}  ·  {}", estado.nombre, formato_tamano(estado.bytes.len() as u64)));
                 ui.add_space(8.0);
                 ui.label(
-                    RichText::new("Cada página se guarda como una imagen en la carpeta que elijas.")
+                    RichText::new(tr!("Cada página se guarda como una imagen en la carpeta que elijas.", "Each page is saved as an image in the folder you choose."))
                         .small()
                         .color(pal.tinta_suave),
                 );
                 ui.add_space(8.0);
                 egui::ComboBox::from_id_salt("formato_pdf_a_imagenes")
                     .selected_text(match estado.formato {
-                        FormatoImagen::Png => "PNG (sin pérdida)",
-                        FormatoImagen::Jpg => "JPG (archivo más pequeño)",
+                        FormatoImagen::Png => tr!("PNG (sin pérdida)", "PNG (lossless)"),
+                        FormatoImagen::Jpg => tr!("JPG (archivo más pequeño)", "JPG (smaller file)"),
                     })
                     .width(220.0)
                     .show_ui(ui, |ui| {
                         ui.selectable_value(
                             &mut estado.formato,
                             FormatoImagen::Png,
-                            "PNG (sin pérdida)",
+                            tr!("PNG (sin pérdida)", "PNG (lossless)"),
                         );
                         ui.selectable_value(
                             &mut estado.formato,
                             FormatoImagen::Jpg,
-                            "JPG (archivo más pequeño)",
+                            tr!("JPG (archivo más pequeño)", "JPG (smaller file)"),
                         );
                     });
                 ui.add_space(4.0);
                 egui::ComboBox::from_id_salt("resolucion_pdf_a_imagenes")
                     .selected_text(match estado.escala.round() as i32 {
-                        1 => "72 ppp (1×)",
-                        3 => "216 ppp (3×)",
-                        _ => "144 ppp (2×)",
+                        1 => tr!("72 ppp (1×)", "72 dpi (1×)"),
+                        3 => tr!("216 ppp (3×)", "216 dpi (3×)"),
+                        _ => tr!("144 ppp (2×)", "144 dpi (2×)"),
                     })
                     .width(220.0)
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut estado.escala, 1.0, "72 ppp (1×)");
-                        ui.selectable_value(&mut estado.escala, 2.0, "144 ppp (2×)");
-                        ui.selectable_value(&mut estado.escala, 3.0, "216 ppp (3×)");
+                        ui.selectable_value(&mut estado.escala, 1.0, tr!("72 ppp (1×)", "72 dpi (1×)"));
+                        ui.selectable_value(&mut estado.escala, 2.0, tr!("144 ppp (2×)", "144 dpi (2×)"));
+                        ui.selectable_value(&mut estado.escala, 3.0, tr!("216 ppp (3×)", "216 dpi (3×)"));
                     });
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Convertir…").clicked()
+                    if ui.button(tr!("Convertir…", "Convert…")).clicked()
                         && let Some(carpeta) = rfd::FileDialog::new()
-                            .set_title("Carpeta donde guardar las imágenes")
+                            .set_title(tr!("Carpeta donde guardar las imágenes", "Folder to save the images"))
                             .pick_folder()
                     {
                         let base = nombre_base(&estado.nombre);
@@ -3152,8 +3511,9 @@ impl App {
                             &base,
                         ) {
                             Ok(rutas) => {
-                                self.aviso = Some(format!(
+                                self.aviso = Some(trf!(
                                     "Se guardaron {} imágenes en {}.",
+                                    "Saved {} images to {}.",
                                     rutas.len(),
                                     carpeta.display()
                                 ));
@@ -3162,7 +3522,7 @@ impl App {
                             Err(e) => self.aviso = Some(e),
                         }
                     }
-                    if ui.button("Cerrar").clicked() {
+                    if ui.button(tr!("Cerrar", "Close")).clicked() {
                         cerrar = true;
                     }
                 });
@@ -3180,7 +3540,7 @@ impl App {
         abierta: &mut bool,
     ) {
         let mut cerrar = false;
-        egui::Window::new("Comprimir PDF")
+        egui::Window::new(tr!("Comprimir PDF", "Compress PDF"))
             .open(abierta)
             .collapsible(false)
             .resizable(false)
@@ -3190,29 +3550,33 @@ impl App {
                 ui.label(format!("{}  ·  {}", estado.nombre, formato_tamano(estado.bytes.len() as u64)));
                 ui.add_space(8.0);
                 ui.label(
-                    RichText::new("Las imágenes del PDF se convierten a JPEG y se reducen si son muy grandes. El texto no cambia.")
+                    RichText::new(tr!("Las imágenes del PDF se convierten a JPEG y se reducen si son muy grandes. El texto no cambia.", "Images in the PDF are converted to JPEG and reduced if they are too large. The text does not change."))
                         .small()
                         .color(pal.tinta_suave),
                 );
                 ui.add_space(8.0);
                 ui.spacing_mut().slider_width = 220.0;
-                ui.add(egui::Slider::new(&mut estado.calidad, 30..=95).text("Calidad JPEG"));
+                ui.add(egui::Slider::new(&mut estado.calidad, 30..=95).text(tr!("Calidad JPEG", "JPEG quality")));
                 ui.add_space(4.0);
                 egui::ComboBox::from_id_salt("lado_max_comprimir")
-                    .selected_text(format!("Lado máximo: {} px", estado.lado_max))
+                    .selected_text(trf!("Lado máximo: {} px", "Maximum side: {} px", estado.lado_max))
                     .width(220.0)
                     .show_ui(ui, |ui| {
                         for lado in [1200u32, 1600, 2400, 4000] {
-                            ui.selectable_value(&mut estado.lado_max, lado, format!("Lado máximo: {lado} px"));
+                            ui.selectable_value(&mut estado.lado_max, lado, trf!("Lado máximo: {lado} px", "Maximum side: {lado} px"));
                         }
                     });
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Comprimir y guardar…").clicked()
+                    if ui.button(tr!("Comprimir y guardar…", "Compress and save…")).clicked()
                         && let Some(ruta) = rfd::FileDialog::new()
-                            .add_filter("Documento PDF", &["pdf"])
-                            .set_file_name(format!("{}-comprimido.pdf", nombre_base(&estado.nombre)))
-                            .set_title("Guardar PDF comprimido")
+                            .add_filter(tr!("Documento PDF", "PDF document"), &["pdf"])
+                            .set_file_name(trf!(
+                                "{}-comprimido.pdf",
+                                "{}-compressed.pdf",
+                                nombre_base(&estado.nombre)
+                            ))
+                            .set_title(tr!("Guardar PDF comprimido", "Save compressed PDF"))
                             .save_file()
                     {
                         let resultado = (|| -> Result<(usize, usize), String> {
@@ -3230,14 +3594,15 @@ impl App {
                                 (estado.bytes.clone(), antes)
                             };
                             std::fs::write(&ruta, bytes)
-                                .map_err(|e| format!("No se pudo guardar el archivo: {e}"))?;
+                                .map_err(|e| trf!("No se pudo guardar el archivo: {e}", "Could not save the file: {e}"))?;
                             Ok((antes, despues))
                         })();
                         match resultado {
                             Ok((antes, despues)) if despues < antes => {
                                 let ahorro = 100.0 - (despues as f64 / antes as f64 * 100.0);
-                                self.aviso = Some(format!(
+                                self.aviso = Some(trf!(
                                     "PDF comprimido: de {} a {} ({:.0} % menos).",
+                                    "PDF compressed: from {} to {} ({:.0}% less).",
                                     formato_tamano(antes as u64),
                                     formato_tamano(despues as u64),
                                     ahorro
@@ -3246,7 +3611,7 @@ impl App {
                             }
                             Ok(_) => {
                                 self.aviso = Some(
-                                    "No se pudo reducir más el tamaño. Se guardó el PDF sin cambios."
+                                    tr!("No se pudo reducir más el tamaño. Se guardó el PDF sin cambios.", "The size could not be reduced further. The PDF was saved unchanged.")
                                         .to_owned(),
                                 );
                                 cerrar = true;
@@ -3254,7 +3619,7 @@ impl App {
                             Err(e) => self.aviso = Some(e),
                         }
                     }
-                    if ui.button("Cerrar").clicked() {
+                    if ui.button(tr!("Cerrar", "Close")).clicked() {
                         cerrar = true;
                     }
                 });
@@ -3269,7 +3634,7 @@ impl App {
             return;
         }
         let mut abierta = true;
-        egui::Window::new(format!("Acerca de {TITULO_APP}"))
+        egui::Window::new(trf!("Acerca de {}", "About {}", TITULO_APP))
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
@@ -3287,21 +3652,21 @@ impl App {
                             .color(pal.tinta),
                     );
                     ui.label(
-                        RichText::new(format!("Versión {VERSION}"))
+                        RichText::new(trf!("Versión {}", "Version {}", VERSION))
                             .font(FontId::new(12.5, FontFamily::Monospace))
                             .color(pal.tinta_suave),
                     );
                 });
                 ui.add_space(10.0);
-                ui.label(DESCRIPCION);
+                ui.label(descripcion());
                 ui.add_space(14.0);
                 ui.vertical_centered(|ui| {
                     ui.horizontal(|ui| {
-                        if ui.button("Notas de parches").clicked() {
+                        if ui.button(tr!("Notas de parches", "Release notes")).clicked() {
                             self.acerca_de = false;
                             self.novedades_abierto = true;
                         }
-                        if ui.button("Cerrar").clicked() {
+                        if ui.button(tr!("Cerrar", "Close")).clicked() {
                             self.acerca_de = false;
                         }
                     });
@@ -3318,7 +3683,7 @@ impl App {
             return;
         }
         let mut abierta = true;
-        egui::Window::new("Notas de parches")
+        egui::Window::new(tr!("Notas de parches", "Release notes"))
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
@@ -3326,7 +3691,7 @@ impl App {
             .show(ctx, |ui| {
                 ui.set_width(480.0);
                 ui.label(
-                    RichText::new(format!("Versión instalada: {VERSION}."))
+                    RichText::new(trf!("Versión instalada: {}.", "Installed version: {}.", VERSION))
                         .font(FontId::new(12.5, FontFamily::Monospace))
                         .color(pal.tinta_suave),
                 );
@@ -3338,12 +3703,12 @@ impl App {
                     .show(ui, |ui| {
                         for notas in novedades::NOTAS {
                             ui.label(
-                                RichText::new(format!("Versión {}", notas.version))
+                                RichText::new(trf!("Versión {}", "Version {}", notas.version))
                                     .font(FontId::new(16.0, tema::familia_seminegrita()))
                                     .color(pal.tinta),
                             );
                             ui.add_space(4.0);
-                            for cambio in notas.cambios {
+                            for cambio in notas.cambios() {
                                 ui.horizontal(|ui| {
                                     ui.label(RichText::new("•").color(pal.acento));
                                     ui.add(egui::Label::new(*cambio).wrap());
@@ -3354,7 +3719,7 @@ impl App {
                     });
                 ui.add_space(6.0);
                 ui.vertical_centered(|ui| {
-                    if ui.button("Cerrar").clicked() {
+                    if ui.button(tr!("Cerrar", "Close")).clicked() {
                         self.novedades_abierto = false;
                     }
                 });
@@ -3406,7 +3771,7 @@ impl App {
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(&texto).color(pal.tinta.gamma_multiply(t)));
-                            if ui.small_button("Cerrar").clicked() && hay_aviso {
+                            if ui.small_button(tr!("Cerrar", "Close")).clicked() && hay_aviso {
                                 cerrar = true;
                             }
                         });
@@ -3426,7 +3791,7 @@ impl App {
         let mut restablecer = false;
         let mut buscar = false;
         let mut instalar = false;
-        egui::Window::new("Ajustes")
+        egui::Window::new(tr!("Ajustes", "Settings"))
             .open(&mut abierta)
             .collapsible(false)
             .resizable(false)
@@ -3436,14 +3801,17 @@ impl App {
                 ui.add_space(4.0);
 
                 ui.label(
-                    RichText::new("Tamaño de la interfaz")
+                    RichText::new(tr!("Tamaño de la interfaz", "Interface size"))
                         .font(FontId::new(15.0, tema::familia_seminegrita()))
                         .color(pal.tinta),
                 );
                 ui.label(
-                    RichText::new("Cambia el tamaño de textos, iconos y controles.")
-                        .small()
-                        .color(pal.tinta_suave),
+                    RichText::new(tr!(
+                        "Cambia el tamaño de textos, iconos y controles.",
+                        "Change the size of text, icons and controls."
+                    ))
+                    .small()
+                    .color(pal.tinta_suave),
                 );
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
@@ -3465,21 +3833,57 @@ impl App {
                 ui.add_space(6.0);
 
                 ui.label(
-                    RichText::new("Animaciones")
+                    RichText::new(tr!("Idioma", "Language"))
+                        .font(FontId::new(15.0, tema::familia_seminegrita()))
+                        .color(pal.tinta),
+                );
+                ui.label(
+                    RichText::new(tr!(
+                        "Elige el idioma de la interfaz.",
+                        "Choose the interface language."
+                    ))
+                    .small()
+                    .color(pal.tinta_suave),
+                );
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    for idioma in Idioma::TODOS {
+                        let activo = self.ajustes.idioma == idioma;
+                        if ui
+                            .add(egui::Button::selectable(activo, idioma.nombre()))
+                            .clicked()
+                            && !activo
+                        {
+                            self.ajustes.idioma = idioma;
+                            cambiar = true;
+                        }
+                    }
+                });
+
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(6.0);
+
+                ui.label(
+                    RichText::new(tr!("Animaciones", "Animations"))
                         .font(FontId::new(15.0, tema::familia_seminegrita()))
                         .color(pal.tinta),
                 );
                 ui.add_space(4.0);
                 if ui
-                    .checkbox(&mut self.ajustes.animaciones, "Activar animaciones")
+                    .checkbox(
+                        &mut self.ajustes.animaciones,
+                        tr!("Activar animaciones", "Enable animations"),
+                    )
                     .changed()
                 {
                     cambiar = true;
                 }
                 ui.label(
-                    RichText::new(
+                    RichText::new(tr!(
                         "Transiciones suaves al pasar el cursor, abrir la búsqueda y mostrar avisos.",
-                    )
+                        "Smooth transitions when hovering, opening the search bar and showing notices."
+                    ))
                     .small()
                     .color(pal.tinta_suave),
                 );
@@ -3489,7 +3893,7 @@ impl App {
                 ui.add_space(6.0);
 
                 ui.label(
-                    RichText::new("Tema")
+                    RichText::new(tr!("Tema", "Theme"))
                         .font(FontId::new(15.0, tema::familia_seminegrita()))
                         .color(pal.tinta),
                 );
@@ -3500,7 +3904,7 @@ impl App {
                         if ui
                             .add(egui::Button::selectable(
                                 activo,
-                                format!("Tema {}", tema.nombre()),
+                                trf!("Tema {}", "{} theme", tema.etiqueta()),
                             ))
                             .clicked()
                             && !activo
@@ -3516,13 +3920,14 @@ impl App {
                 ui.add_space(6.0);
 
                 ui.label(
-                    RichText::new("Actualizaciones")
+                    RichText::new(tr!("Actualizaciones", "Updates"))
                         .font(FontId::new(15.0, tema::familia_seminegrita()))
                         .color(pal.tinta),
                 );
                 ui.label(
-                    RichText::new(format!(
+                    RichText::new(trf!(
                         "Versión instalada: {}.",
+                        "Installed version: {}.",
                         actualizacion::VERSION
                     ))
                     .small()
@@ -3532,19 +3937,29 @@ impl App {
                 match &self.actualizacion {
                     EstadoActualizacion::Inactivo => {}
                     EstadoActualizacion::Buscando(_) => {
-                        ui.label("Buscando actualizaciones…");
+                        ui.label(tr!("Buscando actualizaciones…", "Looking for updates…"));
                     }
                     EstadoActualizacion::Instalando(_) => {
-                        ui.label("Descargando e instalando la actualización…");
+                        ui.label(tr!(
+                            "Descargando e instalando la actualización…",
+                            "Downloading and installing the update…"
+                        ));
                     }
                     EstadoActualizacion::AlDia => {
-                        ui.label("Ya tienes la última versión.");
+                        ui.label(tr!(
+                            "Ya tienes la última versión.",
+                            "You have the latest version."
+                        ));
                     }
                     EstadoActualizacion::Error(mensaje) => {
                         ui.label(mensaje);
                     }
                     EstadoActualizacion::Disponible(nueva) => {
-                        ui.label(format!("Hay una versión nueva: {}.", nueva.version));
+                        ui.label(trf!(
+                            "Hay una versión nueva: {}.",
+                            "A new version is available: {}.",
+                            nueva.version
+                        ));
                         if let Some(notas) = nueva.notas.as_deref().map(str::trim)
                             && !notas.is_empty()
                         {
@@ -3556,7 +3971,9 @@ impl App {
                             )
                             .on_hover_text(notas);
                         }
-                        instalar = ui.button("Descargar e instalar").clicked();
+                        instalar = ui
+                            .button(tr!("Descargar e instalar", "Download and install"))
+                            .clicked();
                     }
                 }
                 let ocupado = matches!(
@@ -3564,15 +3981,19 @@ impl App {
                     EstadoActualizacion::Buscando(_) | EstadoActualizacion::Instalando(_)
                 );
                 if ui
-                    .add_enabled(!ocupado, egui::Button::new("Buscar actualizaciones"))
+                    .add_enabled(
+                        !ocupado,
+                        egui::Button::new(tr!("Buscar actualizaciones", "Check for updates")),
+                    )
                     .clicked()
                 {
                     buscar = true;
                 }
                 ui.label(
-                    RichText::new(
+                    RichText::new(tr!(
                         "La app busca una versión nueva en el servidor de actualizaciones y la instala si existe.",
-                    )
+                        "The app looks for a new version on the update server and installs it if it exists."
+                    ))
                     .small()
                     .color(pal.tinta_suave),
                 );
@@ -3580,13 +4001,17 @@ impl App {
                 ui.add_space(10.0);
                 ui.separator();
                 ui.add_space(6.0);
-                if ui.button("Restablecer ajustes").clicked() {
+                if ui
+                    .button(tr!("Restablecer ajustes", "Reset settings"))
+                    .clicked()
+                {
                     restablecer = true;
                 }
                 ui.label(
-                    RichText::new(
+                    RichText::new(tr!(
                         "Valores originales: tamaño normal, animaciones activadas y tema claro.",
-                    )
+                        "Original values: normal size, animations on and light theme."
+                    ))
                     .small()
                     .color(pal.tinta_suave),
                 );
@@ -3595,7 +4020,11 @@ impl App {
             self.ajustes_abierto = false;
         }
         if restablecer {
-            self.ajustes = Ajustes::default();
+            let idioma = self.ajustes.idioma;
+            self.ajustes = Ajustes {
+                idioma,
+                ..Ajustes::default()
+            };
             self.aplicar_ajustes(ctx);
         } else if cambiar {
             self.aplicar_ajustes(ctx);
@@ -3604,9 +4033,10 @@ impl App {
             self.actualizacion = actualizacion::iniciar_busqueda();
         }
         if instalar && self.hay_cambios() {
-            self.aviso = Some(
-                "Guarda tus cambios antes de instalar la actualización.".to_owned(),
-            );
+            self.aviso = Some(trf!(
+                "Guarda tus cambios antes de instalar la actualización.",
+                "Save your changes before installing the update."
+            ));
         } else if instalar
             && let EstadoActualizacion::Disponible(nueva) =
                 std::mem::take(&mut self.actualizacion)
@@ -3639,33 +4069,55 @@ impl App {
             .show(ctx, |ui| {
                 ui.set_width(420.0);
                 ui.label(
-                    RichText::new("Hay un documento editado de fondo")
-                        .font(FontId::new(17.0, tema::familia_seminegrita()))
-                        .color(pal.tinta),
+                    RichText::new(tr!(
+                        "Hay un documento editado de fondo",
+                        "There is an edited document in the background"
+                    ))
+                    .font(FontId::new(17.0, tema::familia_seminegrita()))
+                    .color(pal.tinta),
                 );
                 ui.add_space(6.0);
-                let verbo = if nombres.len() == 1 { "tiene" } else { "tienen" };
-                ui.label(format!(
-                    "«{}» {verbo} cambios sin guardar de fondo.",
-                    nombres.join("», «")
+                let separador = match idioma::actual() {
+                    Idioma::Espanol => "», «",
+                    Idioma::Ingles => "”, “",
+                };
+                let lista = nombres.join(separador);
+                let texto = if nombres.len() == 1 {
+                    trf!(
+                        "«{}» tiene cambios sin guardar de fondo.",
+                        "“{}” has unsaved changes in the background.",
+                        lista
+                    )
+                } else {
+                    trf!(
+                        "«{}» tienen cambios sin guardar de fondo.",
+                        "“{}” have unsaved changes in the background.",
+                        lista
+                    )
+                };
+                ui.label(texto);
+                ui.label(tr!(
+                    "Si abres otro documento sin guardar, esos cambios se perderán.",
+                    "If you open another document without saving, those changes will be lost."
                 ));
-                ui.label("Si abres otro documento sin guardar, esos cambios se perderán.");
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     if ui
                         .add(
-                            egui::Button::new(RichText::new("Guardar").color(pal.sobre_acento))
-                                .fill(pal.acento)
-                                .stroke(Stroke::NONE),
+                            egui::Button::new(
+                                RichText::new(tr!("Guardar", "Save")).color(pal.sobre_acento),
+                            )
+                            .fill(pal.acento)
+                            .stroke(Stroke::NONE),
                         )
                         .clicked()
                     {
                         decision = Some(DecisionFondo::Guardar);
                     }
-                    if ui.button("No guardar").clicked() {
+                    if ui.button(tr!("No guardar", "Don't save")).clicked() {
                         decision = Some(DecisionFondo::NoGuardar);
                     }
-                    if ui.button("Cancelar").clicked() {
+                    if ui.button(tr!("Cancelar", "Cancel")).clicked() {
                         decision = Some(DecisionFondo::Cancelar);
                     }
                 });
@@ -3723,7 +4175,7 @@ impl App {
                 self.visor
                     .as_ref()
                     .map(|v| v.nombre.clone())
-                    .unwrap_or_else(|| "el documento".to_owned()),
+                    .unwrap_or_else(|| tr!("el documento", "the document").to_owned()),
                 false,
             ),
         };
@@ -3737,39 +4189,55 @@ impl App {
                     .inner_margin(egui::Margin::same(18)),
             )
             .show(ctx, |ui| {
-            ui.set_width(400.0);
-            ui.label(
-                RichText::new("Cambios sin guardar")
-                    .font(FontId::new(17.0, tema::familia_seminegrita()))
-                    .color(pal.tinta),
-            );
-            ui.add_space(6.0);
-            if varios {
-                ui.label(format!("Estos documentos tienen cambios sin guardar: {nombre}."));
-            } else {
-                ui.label(format!("«{nombre}» tiene cambios sin guardar."));
-            }
-            ui.label("Si continúas sin guardar, los cambios se perderán.");
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                if ui
-                    .add(
-                        egui::Button::new(RichText::new("Guardar").color(pal.sobre_acento))
+                ui.set_width(400.0);
+                ui.label(
+                    RichText::new(tr!("Cambios sin guardar", "Unsaved changes"))
+                        .font(FontId::new(17.0, tema::familia_seminegrita()))
+                        .color(pal.tinta),
+                );
+                ui.add_space(6.0);
+                if varios {
+                    ui.label(trf!(
+                        "Estos documentos tienen cambios sin guardar: {}.",
+                        "These documents have unsaved changes: {}.",
+                        nombre
+                    ));
+                } else {
+                    ui.label(trf!(
+                        "«{}» tiene cambios sin guardar.",
+                        "“{}” has unsaved changes.",
+                        nombre
+                    ));
+                }
+                ui.label(tr!(
+                    "Si continúas sin guardar, los cambios se perderán.",
+                    "If you continue without saving, the changes will be lost."
+                ));
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(tr!("Guardar", "Save")).color(pal.sobre_acento),
+                            )
                             .fill(pal.acento)
                             .stroke(Stroke::NONE),
-                    )
-                    .clicked()
-                {
-                    decision = Some(DecisionCambios::Guardar);
-                }
-                if ui.button("Descartar cambios").clicked() {
-                    decision = Some(DecisionCambios::Descartar);
-                }
-                if ui.button("Cancelar").clicked() {
-                    decision = Some(DecisionCambios::Cancelar);
-                }
+                        )
+                        .clicked()
+                    {
+                        decision = Some(DecisionCambios::Guardar);
+                    }
+                    if ui
+                        .button(tr!("Descartar cambios", "Discard changes"))
+                        .clicked()
+                    {
+                        decision = Some(DecisionCambios::Descartar);
+                    }
+                    if ui.button(tr!("Cancelar", "Cancel")).clicked() {
+                        decision = Some(DecisionCambios::Cancelar);
+                    }
+                });
             });
-        });
         match decision {
             Some(DecisionCambios::Guardar) => {
                 let guardado = match &accion {
@@ -3956,6 +4424,7 @@ impl eframe::App for App {
 }
 
 /// Boton cuadrado de la barra superior con un icono SVG.
+/// Siempre mide lo mismo y no cambia de forma.
 fn boton_icono(
     iconos: &mut iconos::Iconos,
     ctx: &Context,
@@ -3983,6 +4452,15 @@ fn boton_icono(
     respuesta.clicked()
 }
 
+/// Cursor que indica la direccion de la esquina que se arrastra.
+fn cursor_esquina(esquina: Esquina) -> egui::CursorIcon {
+    use crate::edicion::Esquina::*;
+    match esquina {
+        InferiorIzquierda | SuperiorDerecha => egui::CursorIcon::ResizeNeSw,
+        SuperiorIzquierda | InferiorDerecha => egui::CursorIcon::ResizeNwSe,
+    }
+}
+
 /// Mezcla dos colores: 0 da `a` y 1 da `b`.
 fn mezclar(a: Color32, b: Color32, t: f32) -> Color32 {
     let t = t.clamp(0.0, 1.0);
@@ -4001,8 +4479,17 @@ fn linea_en(lineas: &[LineaTexto], p: Pos2) -> Option<&LineaTexto> {
     })
 }
 
-/// Formatea un tamano en bytes con coma decimal, como es costumbre en espanol.
+/// Formatea un tamano en bytes con el separador decimal del idioma actual.
 pub fn formato_tamano(bytes: u64) -> String {
+    let separador = match idioma::actual() {
+        Idioma::Espanol => ",",
+        Idioma::Ingles => ".",
+    };
+    formato_tamano_con(bytes, separador)
+}
+
+/// Formatea un tamano en bytes usando `separador` como marca decimal.
+fn formato_tamano_con(bytes: u64, separador: &str) -> String {
     const KB: f64 = 1024.0;
     if bytes < 1024 {
         return format!("{bytes} B");
@@ -4013,9 +4500,27 @@ pub fn formato_tamano(bytes: u64) -> String {
     }
     let mb = kb / 1024.0;
     if mb < 1024.0 {
-        return format!("{mb:.1} MB").replace('.', ",");
+        return format!("{mb:.1} MB").replace('.', separador);
     }
-    format!("{:.2} GB", mb / 1024.0).replace('.', ",")
+    format!("{:.2} GB", mb / 1024.0).replace('.', separador)
+}
+
+/// Texto de una pestana: recorta el nombre del archivo para que nunca se vea
+/// completo. El nombre completo aparece al pasar el cursor.
+fn texto_pestana(nombre: &str, editado: bool) -> String {
+    const MAX: usize = 17;
+    let recortado = if nombre.chars().count() > MAX {
+        let mut corto: String = nombre.chars().take(MAX - 1).collect();
+        corto.push('…');
+        corto
+    } else {
+        nombre.to_owned()
+    };
+    if editado {
+        format!("{recortado} •")
+    } else {
+        recortado
+    }
 }
 
 /// Nombre de archivo sin extension, para sugerir nombres de salida.
@@ -4024,7 +4529,7 @@ fn nombre_base(nombre: &str) -> String {
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "documento".to_owned())
+        .unwrap_or_else(|| tr!("documento", "document").to_owned())
 }
 
 /// Rectangulo donde cabe una imagen de tamano `tam` sin deformarse, centrada en `rect`.
@@ -4074,11 +4579,24 @@ mod pruebas {
     use super::*;
 
     #[test]
-    fn formato_tamano_en_espanol() {
-        assert_eq!(formato_tamano(512), "512 B");
-        assert_eq!(formato_tamano(2048), "2 KB");
-        assert_eq!(formato_tamano(4_696_248), "4,5 MB");
-        assert_eq!(formato_tamano(2_147_483_648), "2,00 GB");
+    fn formato_tamano_usa_coma_en_espanol_y_punto_en_ingles() {
+        assert_eq!(formato_tamano_con(512, ","), "512 B");
+        assert_eq!(formato_tamano_con(2048, ","), "2 KB");
+        assert_eq!(formato_tamano_con(4_696_248, ","), "4,5 MB");
+        assert_eq!(formato_tamano_con(2_147_483_648, ","), "2,00 GB");
+        assert_eq!(formato_tamano_con(4_696_248, "."), "4.5 MB");
+        assert_eq!(formato_tamano_con(2_147_483_648, "."), "2.00 GB");
+    }
+
+    #[test]
+    fn la_pestana_recorta_el_nombre_largo() {
+        assert_eq!(texto_pestana("informe.pdf", false), "informe.pdf");
+        let nombre = "Dialnet-Estimulacion-Cognitiva-2026.pdf";
+        let largo = texto_pestana(nombre, false);
+        assert_eq!(largo.chars().count(), 17, "nombre inesperado: {largo}");
+        assert!(largo.ends_with('…'));
+        assert_ne!(largo, nombre);
+        assert_eq!(texto_pestana("informe.pdf", true), "informe.pdf •");
     }
 
     #[test]

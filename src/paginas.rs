@@ -1,6 +1,7 @@
 //! Organizar paginas: reordenar, girar, eliminar y unir PDF con lopdf.
 
 use lopdf::{Dictionary, Document, Object, ObjectId};
+use crate::trf;
 
 /// Una pagina del PDF resultado.
 #[derive(Clone, Debug, PartialEq)]
@@ -15,7 +16,7 @@ pub struct PaginaOrigen {
 
 /// Numero de paginas de un PDF, leido con lopdf.
 pub fn contar_paginas(bytes: &[u8]) -> Result<usize, String> {
-    let doc = Document::load_mem(bytes).map_err(|e| format!("No se pudo leer el PDF: {e}"))?;
+    let doc = Document::load_mem(bytes).map_err(|e| trf!("No se pudo leer el PDF: {e}", "Could not read the PDF: {e}"))?;
     Ok(doc.get_pages().len())
 }
 
@@ -23,7 +24,7 @@ pub fn contar_paginas(bytes: &[u8]) -> Result<usize, String> {
 /// `documentos` son los PDF de entrada; el resultado copia solo las paginas usadas.
 pub fn componer(documentos: &[Vec<u8>], paginas: &[PaginaOrigen]) -> Result<Vec<u8>, String> {
     if paginas.is_empty() {
-        return Err("El PDF debe tener al menos una página.".to_owned());
+        return Err(trf!("El PDF debe tener al menos una página.", "The PDF must have at least one page."));
     }
     let mut salida = Document::with_version("1.5");
     let pages_id = salida.new_object_id();
@@ -34,13 +35,13 @@ pub fn componer(documentos: &[Vec<u8>], paginas: &[PaginaOrigen]) -> Result<Vec<
     let mut max_id: u32 = 1;
     for (indice, bytes) in documentos.iter().enumerate() {
         let mut doc = Document::load_mem(bytes)
-            .map_err(|e| format!("No se pudo leer el PDF {}: {e}", indice + 1))?;
+            .map_err(|e| trf!("No se pudo leer el PDF {}: {e}", "Could not read PDF {}: {e}", indice + 1))?;
         let ids: Vec<ObjectId> = doc.get_pages().into_values().collect();
         // Copia los atributos heredados (MediaBox, Resources, Rotate) a cada pagina
         // antes de renumerar, para que no apunten a objetos de otro documento.
         for page_id in ids {
             let pagina = materializar(&doc, page_id)
-                .map_err(|e| format!("No se pudo leer una página del PDF {}: {e}", indice + 1))?;
+                .map_err(|e| trf!("No se pudo leer una página del PDF {}: {e}", "Could not read a page of PDF {}: {e}", indice + 1))?;
             doc.objects.insert(page_id, Object::Dictionary(pagina));
         }
         doc.renumber_objects_with(max_id);
@@ -52,10 +53,10 @@ pub fn componer(documentos: &[Vec<u8>], paginas: &[PaginaOrigen]) -> Result<Vec<
         for numero in 1..=mapas.len() as u32 {
             let page_id = *mapas
                 .get(&numero)
-                .ok_or_else(|| format!("No se pudo leer una página del PDF {}: {numero}", indice + 1))?;
+                .ok_or_else(|| trf!("No se pudo leer una página del PDF {}: {numero}", "Could not read a page of PDF {}: {numero}", indice + 1))?;
             let copia = doc
                 .get_dictionary(page_id)
-                .map_err(|e| format!("No se pudo leer una página del PDF {}: {e}", indice + 1))?
+                .map_err(|e| trf!("No se pudo leer una página del PDF {}: {e}", "Could not read a page of PDF {}: {e}", indice + 1))?
                 .clone();
             paginas_doc.push(copia);
         }
@@ -72,7 +73,7 @@ pub fn componer(documentos: &[Vec<u8>], paginas: &[PaginaOrigen]) -> Result<Vec<
             .get(pedida.documento)
             .and_then(|lista| lista.get(pedida.pagina))
             .cloned()
-            .ok_or_else(|| format!("La página {} no existe en el PDF.", pedida.pagina + 1))?;
+            .ok_or_else(|| trf!("La página {} no existe en el PDF.", "Page {} does not exist in the PDF.", pedida.pagina + 1))?;
         // Cada pagina pedida se copia en un objeto nuevo: la misma pagina puede repetirse
         // con giros distintos.
         let id = salida.new_object_id();
@@ -111,7 +112,7 @@ pub fn componer(documentos: &[Vec<u8>], paginas: &[PaginaOrigen]) -> Result<Vec<
     let mut bytes = Vec::new();
     salida
         .save_to(&mut bytes)
-        .map_err(|e| format!("No se pudo escribir el PDF: {e}"))?;
+        .map_err(|e| trf!("No se pudo escribir el PDF: {e}", "Could not write the PDF: {e}"))?;
     Ok(bytes)
 }
 

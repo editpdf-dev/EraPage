@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
+use crate::trf;
 
 /// Largo maximo del nombre visible de una fuente.
 const MAX_NOMBRE: usize = 60;
@@ -42,7 +43,7 @@ pub fn nombre(indice: u32) -> String {
     lista
         .get(indice as usize)
         .map(|e| e.nombre.clone())
-        .unwrap_or_else(|| "Fuente del dispositivo".to_owned())
+        .unwrap_or_else(|| trf!("Fuente del dispositivo", "Device font"))
 }
 
 /// Bytes del archivo de la fuente, leidos una sola vez.
@@ -52,13 +53,13 @@ pub fn datos(indice: u32) -> Result<Arc<Vec<u8>>, String> {
         lista.get(indice as usize).cloned()
     };
     let Some(entrada) = entrada else {
-        return Err("La fuente ya no está disponible.".to_owned());
+        return Err(trf!("La fuente ya no está disponible.", "The font is no longer available."));
     };
     let resultado = entrada.datos.get_or_init(|| match &entrada.ruta {
         Some(ruta) => std::fs::read(ruta)
             .map(Arc::new)
-            .map_err(|e| format!("No se pudo leer la fuente «{}»: {e}", entrada.nombre)),
-        None => Err("La fuente no tiene archivo.".to_owned()),
+            .map_err(|e| trf!("No se pudo leer la fuente «{}»: {e}", "Could not read the font “{}”: {e}", entrada.nombre)),
+        None => Err(trf!("La fuente no tiene archivo.", "The font has no file.")),
     });
     resultado.clone()
 }
@@ -122,7 +123,7 @@ fn nombre_de(datos: &[u8]) -> Option<String> {
     cara.tables().glyf?;
     let familia = nombre_id(&cara, 16)
         .or_else(|| nombre_id(&cara, 1))
-        .unwrap_or_else(|| "Fuente".to_owned());
+        .unwrap_or_else(|| trf!("Fuente", "Font"));
     let estilo = nombre_id(&cara, 17)
         .or_else(|| nombre_id(&cara, 2))
         .unwrap_or_default();
@@ -187,7 +188,7 @@ pub fn agregar(ruta: &Path) -> Result<u32, String> {
         return Ok(indice);
     }
     let datos = std::fs::read(ruta)
-        .map_err(|e| format!("No se pudo leer el archivo de la fuente: {e}"))?;
+        .map_err(|e| trf!("No se pudo leer el archivo de la fuente: {e}", "Could not read the font file: {e}"))?;
     let Some(nombre) = nombre_de(&datos) else {
         return Err(
             "No se pudo leer la fuente. Usa un archivo .ttf (TrueType) de un solo tipo de letra."

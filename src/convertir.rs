@@ -9,6 +9,7 @@ use pdfium_render::prelude::{PdfColor, PdfRenderConfig};
 
 use crate::guardar::stream_imagen;
 use crate::visor::pdfium;
+use crate::trf;
 
 /// Tamano de hoja para el PDF que se crea a partir de imagenes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,7 +41,7 @@ const MARGEN_A4: f32 = 24.0;
 /// Crea un PDF con una imagen por pagina. `imagenes` son los bytes de cada archivo (PNG, JPEG...).
 pub fn imagenes_a_pdf(imagenes: &[Vec<u8>], hoja: Hoja) -> Result<Vec<u8>, String> {
     if imagenes.is_empty() {
-        return Err("Elige al menos una imagen.".to_owned());
+        return Err(trf!("Elige al menos una imagen.", "Choose at least one image."));
     }
     let mut doc = Document::with_version("1.4");
     let pages_id = doc.new_object_id();
@@ -49,11 +50,11 @@ pub fn imagenes_a_pdf(imagenes: &[Vec<u8>], hoja: Hoja) -> Result<Vec<u8>, Strin
 
     for (indice, bytes) in imagenes.iter().enumerate() {
         let imagen = image::load_from_memory(bytes)
-            .map_err(|e| format!("No se pudo leer la imagen {}: {e}", indice + 1))?
+            .map_err(|e| trf!("No se pudo leer la imagen {}: {e}", "Could not read image {}: {e}", indice + 1))?
             .into_rgba8();
         let (ancho_px, alto_px) = imagen.dimensions();
         if ancho_px == 0 || alto_px == 0 {
-            return Err(format!("La imagen {} está vacía.", indice + 1));
+            return Err(trf!("La imagen {} está vacía.", "Image {} is empty.", indice + 1));
         }
         let img_id = doc.add_object(stream_imagen(ancho_px, alto_px, imagen.as_raw()));
         let (w, h) = (ancho_px as f32, alto_px as f32);
@@ -102,7 +103,7 @@ pub fn imagenes_a_pdf(imagenes: &[Vec<u8>], hoja: Hoja) -> Result<Vec<u8>, Strin
 
     let mut salida = Vec::new();
     doc.save_to(&mut salida)
-        .map_err(|e| format!("No se pudo escribir el PDF: {e}"))?;
+        .map_err(|e| trf!("No se pudo escribir el PDF: {e}", "Could not write the PDF: {e}"))?;
     Ok(salida)
 }
 
@@ -141,15 +142,15 @@ pub fn pdf_a_imagenes(
     nombre_base: &str,
 ) -> Result<Vec<PathBuf>, String> {
     if !carpeta.is_dir() {
-        return Err("La carpeta de salida no existe.".to_owned());
+        return Err(trf!("La carpeta de salida no existe.", "The output folder does not exist."));
     }
     let pdfium = pdfium()?;
     let documento = pdfium
         .load_pdf_from_byte_vec(bytes.to_vec(), None)
-        .map_err(|_| "No se pudo abrir el PDF. Puede estar dañado o protegido con contraseña.".to_owned())?;
+        .map_err(|_| trf!("No se pudo abrir el PDF. Puede estar dañado o protegido con contraseña.", "Could not open the PDF. It may be damaged or password-protected."))?;
     let total = documento.pages().len().max(0) as usize;
     if total == 0 {
-        return Err("El PDF no tiene páginas.".to_owned());
+        return Err(trf!("El PDF no tiene páginas.", "The PDF has no pages."));
     }
     let escala = escala.clamp(0.25, 6.0);
     let extension = formato.extension();
@@ -162,21 +163,21 @@ pub fn pdf_a_imagenes(
         let pagina = documento
             .pages()
             .get(indice as i32)
-            .map_err(|e| format!("No se pudo leer la página {}: {e}", indice + 1))?;
+            .map_err(|e| trf!("No se pudo leer la página {}: {e}", "Could not read page {}: {e}", indice + 1))?;
         let ancho_objetivo = ((pagina.width().value * escala).round() as i32).clamp(16, 12_000);
         let config = PdfRenderConfig::new()
             .set_target_width(ancho_objetivo)
             .set_clear_color(PdfColor::WHITE);
         let mapa = pagina
             .render_with_config(&config)
-            .map_err(|e| format!("No se pudo dibujar la página {}: {e}", indice + 1))?;
+            .map_err(|e| trf!("No se pudo dibujar la página {}: {e}", "Could not draw page {}: {e}", indice + 1))?;
         let imagen = mapa
             .as_image()
-            .map_err(|e| format!("No se pudo dibujar la página {}: {e}", indice + 1))?;
+            .map_err(|e| trf!("No se pudo dibujar la página {}: {e}", "Could not draw page {}: {e}", indice + 1))?;
         let ruta = nombre_libre(carpeta, nombre_base, indice + 1, extension);
         imagen
             .save_with_format(&ruta, formato_imagen)
-            .map_err(|e| format!("No se pudo guardar {}: {e}", ruta.display()))?;
+            .map_err(|e| trf!("No se pudo guardar {}: {e}", "Could not save {}: {e}", ruta.display()))?;
         rutas.push(ruta);
     }
     Ok(rutas)
@@ -201,7 +202,7 @@ fn nombre_libre(carpeta: &Path, base: &str, numero: usize, extension: &str) -> P
 /// Recomprime las imagenes del PDF como JPEG de calidad `calidad` y las reduce si superan
 /// `lado_max` pixeles. Las imagenes con mascara de transparencia o formatos raros se dejan igual.
 pub fn comprimir_pdf(bytes: &[u8], calidad: u8, lado_max: u32) -> Result<Vec<u8>, String> {
-    let mut doc = Document::load_mem(bytes).map_err(|e| format!("No se pudo leer el PDF: {e}"))?;
+    let mut doc = Document::load_mem(bytes).map_err(|e| trf!("No se pudo leer el PDF: {e}", "Could not read the PDF: {e}"))?;
     let ids: Vec<ObjectId> = doc.objects.keys().copied().collect();
     let calidad = calidad.clamp(20, 95);
     let lado_max = lado_max.max(16);
@@ -218,7 +219,7 @@ pub fn comprimir_pdf(bytes: &[u8], calidad: u8, lado_max: u32) -> Result<Vec<u8>
 
     let mut salida = Vec::new();
     doc.save_to(&mut salida)
-        .map_err(|e| format!("No se pudo escribir el PDF: {e}"))?;
+        .map_err(|e| trf!("No se pudo escribir el PDF: {e}", "Could not write the PDF: {e}"))?;
     Ok(salida)
 }
 

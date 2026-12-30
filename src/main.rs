@@ -8,6 +8,7 @@ mod edicion;
 mod fuentes;
 mod guardar;
 mod iconos;
+mod idioma;
 mod novedades;
 mod paginas;
 mod recientes;

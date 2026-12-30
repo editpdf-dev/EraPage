@@ -6,13 +6,14 @@ use std::path::{Path, PathBuf};
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 
 use crate::edicion::{Contenido, Elemento, Fuente, Tapa};
+use crate::{tr, trf};
 
 pub fn exportar(original: &[u8], elementos: &[Elemento]) -> Result<Vec<u8>, String> {
     if elementos.is_empty() {
         return Ok(original.to_vec());
     }
     let mut doc = Document::load_mem(original)
-        .map_err(|e| format!("No se pudo leer el PDF original: {e}"))?;
+        .map_err(|e| trf!("No se pudo leer el PDF original: {e}", "Could not read the original PDF: {e}"))?;
     let paginas = doc.get_pages();
     let mut fuentes: BTreeMap<ClaveFuente, ObjectId> = BTreeMap::new();
 
@@ -49,7 +50,7 @@ pub fn exportar(original: &[u8], elementos: &[Elemento]) -> Result<Vec<u8>, Stri
         let numero = indice as u32 + 1;
         let page_id = *paginas
             .get(&numero)
-            .ok_or_else(|| format!("La página {numero} no existe en el PDF."))?;
+            .ok_or_else(|| trf!("La página {numero} no existe en el PDF.", "Page {numero} does not exist in the PDF."))?;
 
         let mut contenido: Vec<u8> = Vec::new();
         let mut fuentes_usadas: Vec<ClaveFuente> = Vec::new();
@@ -137,7 +138,7 @@ pub fn exportar(original: &[u8], elementos: &[Elemento]) -> Result<Vec<u8>, Stri
         let mut recursos = {
             let (directa, ids) = doc
                 .get_page_resources(page_id)
-                .map_err(|e| format!("No se pudieron leer los recursos de la página {numero}: {e}"))?;
+                .map_err(|e| trf!("No se pudieron leer los recursos de la página {numero}: {e}", "Could not read the resources of page {numero}: {e}"))?;
             if let Some(d) = directa {
                 d.clone()
             } else if let Some(id) = ids.first() {
@@ -156,7 +157,7 @@ pub fn exportar(original: &[u8], elementos: &[Elemento]) -> Result<Vec<u8>, Stri
                         let (indice, negrita) = match clave {
                             ClaveFuente::Estandar(i, n) => (*i, *n),
                             ClaveFuente::Dispositivo(_) => {
-                                return Err("Falta incrustar una fuente del dispositivo.".to_owned());
+                                return Err(trf!("Falta incrustar una fuente del dispositivo.", "A device font is not embedded."));
                             }
                         };
                         let base = match indice {
@@ -188,7 +189,7 @@ pub fn exportar(original: &[u8], elementos: &[Elemento]) -> Result<Vec<u8>, Stri
 
         let pagina = doc
             .get_dictionary_mut(page_id)
-            .map_err(|e| format!("No se pudo modificar la página {numero}: {e}"))?;
+            .map_err(|e| trf!("No se pudo modificar la página {numero}: {e}", "Could not modify page {numero}: {e}"))?;
         let nuevo_contenido = match pagina.get(b"Contents").ok() {
             Some(Object::Array(actual)) => {
                 let mut lista = actual.clone();
@@ -207,7 +208,7 @@ pub fn exportar(original: &[u8], elementos: &[Elemento]) -> Result<Vec<u8>, Stri
 
     let mut salida = Vec::new();
     doc.save_to(&mut salida)
-        .map_err(|e| format!("No se pudo escribir el PDF: {e}"))?;
+        .map_err(|e| trf!("No se pudo escribir el PDF: {e}", "Could not write the PDF: {e}"))?;
     Ok(salida)
 }
 
@@ -217,8 +218,8 @@ pub fn ruta_respaldo(ruta: &Path) -> PathBuf {
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "documento".to_owned());
-    ruta.with_file_name(format!("{base}-respaldo.pdf"))
+        .unwrap_or_else(|| tr!("documento", "document").to_owned());
+    ruta.with_file_name(trf!("{base}-respaldo.pdf", "{base}-backup.pdf"))
 }
 
 /// Sobrescribe `ruta` con `bytes` de forma segura: escribe primero un archivo
@@ -226,28 +227,28 @@ pub fn ruta_respaldo(ruta: &Path) -> PathBuf {
 /// Devuelve la ruta del respaldo.
 pub fn escribir_con_respaldo(ruta: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
     let Some(carpeta) = ruta.parent() else {
-        return Err("La ruta no tiene carpeta.".to_owned());
+        return Err(trf!("La ruta no tiene carpeta.", "The path has no folder."));
     };
     let nombre = ruta
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "documento.pdf".to_owned());
+        .unwrap_or_else(|| tr!("documento.pdf", "document.pdf").to_owned());
     let temporal = carpeta.join(format!(".{nombre}.tmp"));
 
     // 1. Escribe el contenido nuevo en el temporal.
     if let Err(e) = std::fs::write(&temporal, bytes) {
-        return Err(format!("No se pudo escribir el archivo temporal: {e}"));
+        return Err(trf!("No se pudo escribir el archivo temporal: {e}", "Could not write the temporary file: {e}"));
     }
     // 2. Copia el original al respaldo; si falla, el original queda intacto.
     let respaldo = ruta_respaldo(ruta);
     if let Err(e) = std::fs::copy(ruta, &respaldo) {
         let _ = std::fs::remove_file(&temporal);
-        return Err(format!("No se pudo crear la copia de respaldo: {e}"));
+        return Err(trf!("No se pudo crear la copia de respaldo: {e}", "Could not create the backup copy: {e}"));
     }
     // 3. Reemplaza el original con el temporal.
     if let Err(e) = std::fs::rename(&temporal, ruta) {
         let _ = std::fs::remove_file(&temporal);
-        return Err(format!("No se pudo reemplazar el PDF: {e}"));
+        return Err(trf!("No se pudo reemplazar el PDF: {e}", "Could not replace the PDF: {e}"));
     }
     Ok(respaldo)
 }
@@ -290,7 +291,7 @@ fn glifo(cara: &ttf_parser::Face<'_>, c: char) -> u16 {
 /// Lee la fuente del dispositivo como TrueType.
 fn abrir_cara(datos: &[u8]) -> Result<ttf_parser::Face<'_>, String> {
     ttf_parser::Face::parse(datos, 0)
-        .map_err(|_| "No se pudo leer la fuente del dispositivo para guardar el PDF.".to_owned())
+        .map_err(|_| trf!("No se pudo leer la fuente del dispositivo para guardar el PDF.", "Could not read the device font to save the PDF."))
 }
 
 /// Escribe una cadena con los numeros de glifo (Identity-H) de una fuente del dispositivo.

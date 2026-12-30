@@ -2,6 +2,15 @@
 
 Cambios breves de cada versión de EraPage, de la más nueva a la más vieja.
 
+## Versión 1.4.0
+
+- Selector de idioma en Ajustes: español e inglés. Toda la interfaz y las notas de parches se traducen.
+- Un solo botón de tema (claro u oscuro) en la barra superior.
+- Pestañas más compactas y barra inferior con el nombre del archivo.
+- Iconos nuevos en las herramientas: Seleccionar (mano), Editar texto (cursor), Texto y Firma (pluma).
+- Asas circulares en las esquinas para cambiar el tamaño de las imágenes. Mantén Shift (o desmarca «Mantener proporción») para estirar el ancho y el alto por separado.
+- Botón de guardar con icono de descarga al final de la barra de herramientas; se resalta cuando hay cambios sin guardar.
+
 ## Versión 1.3.0
 
 - Botón «Guardar» siempre visible en la barra superior; se resalta cuando hay cambios sin guardar.

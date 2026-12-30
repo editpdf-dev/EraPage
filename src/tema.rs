@@ -5,6 +5,7 @@ use eframe::egui::{
 };
 
 use crate::edicion::Fuente;
+use crate::tr;
 
 /// Tema visual de la app.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -14,17 +15,19 @@ pub enum Tema {
 }
 
 impl Tema {
-    pub fn alterno(self) -> Self {
-        match self {
-            Self::Claro => Self::Oscuro,
-            Self::Oscuro => Self::Claro,
-        }
-    }
-
-    pub fn nombre(self) -> &'static str {
+    /// Clave que se guarda en el archivo de ajustes.
+    pub fn clave(self) -> &'static str {
         match self {
             Self::Claro => "claro",
             Self::Oscuro => "oscuro",
+        }
+    }
+
+    /// Nombre visible en el idioma actual.
+    pub fn etiqueta(self) -> &'static str {
+        match self {
+            Self::Claro => tr!("Claro", "Light"),
+            Self::Oscuro => tr!("Oscuro", "Dark"),
         }
     }
 

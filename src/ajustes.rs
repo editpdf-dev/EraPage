@@ -1,9 +1,11 @@
-//! Ajustes de la app: tamano de interfaz, animaciones y tema.
+//! Ajustes de la app: tamano de interfaz, animaciones, tema e idioma.
 //! Se guardan en %APPDATA%\EditPDF\ajustes.txt, con una opcion por linea.
 
 use std::path::{Path, PathBuf};
 
+use crate::idioma::Idioma;
 use crate::tema::Tema;
+use crate::{tr, trf};
 
 const NOMBRE_ARCHIVO: &str = "ajustes.txt";
 
@@ -21,9 +23,9 @@ impl TamanoInterfaz {
 
     pub fn nombre(self) -> &'static str {
         match self {
-            Self::Compacto => "Compacto",
-            Self::Normal => "Normal",
-            Self::Grande => "Grande",
+            Self::Compacto => tr!("Compacto", "Compact"),
+            Self::Normal => tr!("Normal", "Normal"),
+            Self::Grande => tr!("Grande", "Large"),
         }
     }
 
@@ -60,6 +62,7 @@ pub struct Ajustes {
     pub tamano: TamanoInterfaz,
     pub animaciones: bool,
     pub tema: Tema,
+    pub idioma: Idioma,
 }
 
 impl Default for Ajustes {
@@ -68,6 +71,7 @@ impl Default for Ajustes {
             tamano: TamanoInterfaz::Normal,
             animaciones: true,
             tema: Tema::Claro,
+            idioma: Idioma::Espanol,
         }
     }
 }
@@ -113,6 +117,11 @@ pub fn leer_de(archivo: &Path) -> Ajustes {
                     ajustes.tema = t;
                 }
             }
+            "idioma" => {
+                if let Some(i) = Idioma::de_clave(valor) {
+                    ajustes.idioma = i;
+                }
+            }
             _ => {}
         }
     }
@@ -122,17 +131,26 @@ pub fn leer_de(archivo: &Path) -> Ajustes {
 /// Escribe los ajustes en el archivo, creando la carpeta si hace falta.
 pub fn escribir_en(archivo: &Path, ajustes: &Ajustes) -> Result<(), String> {
     if let Some(dir) = archivo.parent() {
-        std::fs::create_dir_all(dir)
-            .map_err(|e| format!("No se pudo crear la carpeta de ajustes: {e}"))?;
+        std::fs::create_dir_all(dir).map_err(|e| {
+            trf!(
+                "No se pudo crear la carpeta de ajustes: {e}",
+                "Could not create the settings folder: {e}"
+            )
+        })?;
     }
     let texto = format!(
-        "tamano={}\nanimaciones={}\ntema={}\n",
+        "tamano={}\nanimaciones={}\ntema={}\nidioma={}\n",
         ajustes.tamano.clave(),
         if ajustes.animaciones { "si" } else { "no" },
-        ajustes.tema.nombre()
+        ajustes.tema.clave(),
+        ajustes.idioma.clave()
     );
-    std::fs::write(archivo, texto)
-        .map_err(|e| format!("No se pudo guardar los ajustes: {e}"))
+    std::fs::write(archivo, texto).map_err(|e| {
+        trf!(
+            "No se pudo guardar los ajustes: {e}",
+            "Could not save the settings: {e}"
+        )
+    })
 }
 
 /// Ajustes guardados de la app.
@@ -175,6 +193,7 @@ mod pruebas {
         assert_eq!(leidos.tamano, TamanoInterfaz::Normal);
         assert!(leidos.animaciones);
         assert_eq!(leidos.tema, Tema::Claro);
+        assert_eq!(leidos.idioma, Idioma::Espanol);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -186,6 +205,7 @@ mod pruebas {
             tamano: TamanoInterfaz::Grande,
             animaciones: false,
             tema: Tema::Oscuro,
+            idioma: Idioma::Ingles,
         };
         escribir_en(&archivo, &ajustes).unwrap();
         assert_eq!(leer_de(&archivo), ajustes);
@@ -193,6 +213,7 @@ mod pruebas {
             tamano: TamanoInterfaz::Compacto,
             animaciones: true,
             tema: Tema::Claro,
+            idioma: Idioma::Espanol,
         };
         escribir_en(&archivo, &compacto).unwrap();
         assert_eq!(leer_de(&archivo), compacto);
@@ -209,11 +230,16 @@ mod pruebas {
         )
         .unwrap();
         assert_eq!(leer_de(&archivo), Ajustes::default());
-        std::fs::write(&archivo, "tamano=compacto\nanimaciones=no\ntema=oscuro\n").unwrap();
+        std::fs::write(
+            &archivo,
+            "tamano=compacto\nanimaciones=no\ntema=oscuro\nidioma=en\n",
+        )
+        .unwrap();
         let leidos = leer_de(&archivo);
         assert_eq!(leidos.tamano, TamanoInterfaz::Compacto);
         assert!(!leidos.animaciones);
         assert_eq!(leidos.tema, Tema::Oscuro);
+        assert_eq!(leidos.idioma, Idioma::Ingles);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

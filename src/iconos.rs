@@ -1,11 +1,11 @@
 //! Iconos de la interfaz a partir de los SVG de `assets/iconos-svg`
 //! (Font Awesome Free). Cada icono se convierte a una textura con el color
-//! pedido y se guarda en cache; la firma sigue dibujada con trazos propios.
+//! pedido y se guarda en cache.
 
 use std::collections::HashMap;
 
 use eframe::egui::{
-    Color32, ColorImage, Context, Painter, Pos2, Rect, Stroke, TextureHandle, TextureOptions, pos2,
+    Color32, ColorImage, Context, Painter, Rect, TextureHandle, TextureOptions, pos2,
 };
 
 use crate::edicion::Herramienta;
@@ -17,8 +17,10 @@ pub enum Icono {
     Sol,
     Mano,
     Pluma,
-    Lapiz,
+    Cursor,
+    Texto,
     Imagen,
+    Descargar,
     Quitar,
     Engranaje,
 }
@@ -30,8 +32,10 @@ impl Icono {
             Icono::Sol => include_str!("../assets/iconos-svg/sun-solid-full.svg"),
             Icono::Mano => include_str!("../assets/iconos-svg/hand-solid-full.svg"),
             Icono::Pluma => include_str!("../assets/iconos-svg/pen-nib-solid-full.svg"),
-            Icono::Lapiz => include_str!("../assets/iconos-svg/pen-solid-full.svg"),
+            Icono::Cursor => include_str!("../assets/iconos-svg/i-cursor-solid-full.svg"),
+            Icono::Texto => include_str!("../assets/iconos-svg/Text.svg"),
             Icono::Imagen => include_str!("../assets/iconos-svg/image-regular-full.svg"),
+            Icono::Descargar => include_str!("../assets/iconos-svg/download-solid-full.svg"),
             Icono::Quitar => include_str!("../assets/iconos-svg/circle-xmark-solid-full.svg"),
             Icono::Engranaje => include_str!("../assets/iconos-svg/gear-solid-full.svg"),
         }
@@ -43,8 +47,10 @@ impl Icono {
             Icono::Sol => "sol",
             Icono::Mano => "mano",
             Icono::Pluma => "pluma",
-            Icono::Lapiz => "lapiz",
+            Icono::Cursor => "cursor",
+            Icono::Texto => "texto",
             Icono::Imagen => "imagen",
+            Icono::Descargar => "descargar",
             Icono::Quitar => "quitar",
             Icono::Engranaje => "engranaje",
         }
@@ -177,32 +183,12 @@ pub fn herramienta(
 ) {
     let icono = match herramienta {
         Herramienta::Seleccionar => Icono::Mano,
-        Herramienta::EditarTexto => Icono::Pluma,
-        Herramienta::Texto => Icono::Lapiz,
+        Herramienta::EditarTexto => Icono::Cursor,
+        Herramienta::Texto => Icono::Texto,
         Herramienta::Imagen => Icono::Imagen,
-        Herramienta::Firma => {
-            // No hay icono de firma en los SVG: se dibuja el trazo propio.
-            dibujar_firma(painter, rect, color);
-            return;
-        }
+        Herramienta::Firma => Icono::Pluma,
     };
     iconos.dibujar(ctx, painter, rect, icono, color);
-}
-
-fn dibujar_firma(painter: &Painter, rect: Rect, color: Color32) {
-    let lado = rect.width().min(rect.height());
-    let trazo = Stroke::new(1.6, color);
-    let p = |x: f32, y: f32| Pos2::new(rect.left() + x * lado, rect.top() + y * lado);
-    let puntos: Vec<Pos2> = (0..=24)
-        .map(|i| {
-            let t = i as f32 / 24.0;
-            let x = 0.16 + t * 0.68;
-            let y = 0.52 + (t * std::f32::consts::TAU * 1.6).sin() * 0.14 * (1.0 - t * 0.4);
-            p(x, y)
-        })
-        .collect();
-    painter.add(eframe::egui::Shape::line(puntos, trazo));
-    painter.line_segment([p(0.20, 0.80), p(0.80, 0.80)], Stroke::new(1.2, color));
 }
 
 #[cfg(test)]
@@ -217,8 +203,10 @@ mod pruebas {
             Icono::Sol,
             Icono::Mano,
             Icono::Pluma,
-            Icono::Lapiz,
+            Icono::Cursor,
+            Icono::Texto,
             Icono::Imagen,
+            Icono::Descargar,
             Icono::Quitar,
             Icono::Engranaje,
         ];

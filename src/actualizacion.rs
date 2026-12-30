@@ -11,6 +11,8 @@ use cargo_packager_updater::{
     url::Url,
 };
 
+use crate::trf;
+
 /// Version de la app que se esta ejecutando.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -57,10 +59,17 @@ pub enum EstadoActualizacion {
 
 fn configuracion() -> Result<Config, String> {
     if !servidor_configurado() {
-        return Err("Aún no hay un servidor de actualizaciones configurado.".to_owned());
+        return Err(trf!(
+            "Aún no hay un servidor de actualizaciones configurado.",
+            "No update server is configured yet."
+        ));
     }
-    let url = Url::parse(&endpoint())
-        .map_err(|e| format!("La direccion del servidor no es valida: {e}"))?;
+    let url = Url::parse(&endpoint()).map_err(|e| {
+        trf!(
+            "La direccion del servidor no es valida: {e}",
+            "The server address is not valid: {e}"
+        )
+    })?;
     Ok(Config {
         endpoints: vec![url],
         pubkey: CLAVE_PUBLICA.to_owned(),
@@ -73,12 +82,21 @@ fn configuracion() -> Result<Config, String> {
 
 fn comprobar() -> Result<Option<Actualizacion>, String> {
     let config = configuracion()?;
-    let actual = Version::parse(VERSION)
-        .map_err(|e| format!("La version instalada no es valida: {e}"))?;
+    let actual = Version::parse(VERSION).map_err(|e| {
+        trf!(
+            "La version instalada no es valida: {e}",
+            "The installed version is not valid: {e}"
+        )
+    })?;
     let updater = UpdaterBuilder::new(actual, config)
         .timeout(Duration::from_secs(ESPERA_SEGUNDOS))
         .build()
-        .map_err(|e| format!("No se pudo preparar la busqueda de actualizaciones: {e}"))?;
+        .map_err(|e| {
+            trf!(
+                "No se pudo preparar la busqueda de actualizaciones: {e}",
+                "Could not prepare the update check: {e}"
+            )
+        })?;
     match updater.check() {
         Ok(Some(update)) => Ok(Some(Actualizacion {
             version: update.version.clone(),
@@ -86,8 +104,9 @@ fn comprobar() -> Result<Option<Actualizacion>, String> {
             update,
         })),
         Ok(None) => Ok(None),
-        Err(e) => Err(format!(
-            "No se pudo comprobar si hay actualizaciones: {e}"
+        Err(e) => Err(trf!(
+            "No se pudo comprobar si hay actualizaciones: {e}",
+            "Could not check for updates: {e}"
         )),
     }
 }
@@ -96,9 +115,10 @@ fn comprobar() -> Result<Option<Actualizacion>, String> {
 /// El resultado llega por el canal del estado «Buscando».
 pub fn iniciar_busqueda() -> EstadoActualizacion {
     if !servidor_configurado() {
-        return EstadoActualizacion::Error(
-            "Aún no hay un servidor de actualizaciones configurado.".to_owned(),
-        );
+        return EstadoActualizacion::Error(trf!(
+            "Aún no hay un servidor de actualizaciones configurado.",
+            "No update server is configured yet."
+        ));
     }
     let (envio, recibo) = mpsc::channel();
     std::thread::spawn(move || {
@@ -115,7 +135,12 @@ pub fn iniciar_instalacion(actualizacion: Box<Actualizacion>) -> EstadoActualiza
         let resultado = actualizacion
             .update
             .download_and_install()
-            .map_err(|e| format!("No se pudo instalar la actualizacion: {e}"));
+            .map_err(|e| {
+                trf!(
+                    "No se pudo instalar la actualizacion: {e}",
+                    "Could not install the update: {e}"
+                )
+            });
         let _ = envio.send(resultado);
     });
     EstadoActualizacion::Instalando(recibo)

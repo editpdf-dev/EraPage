@@ -4,6 +4,8 @@ use std::sync::Arc;
 
 use eframe::egui::{ColorImage, Context, Pos2, TextureHandle, TextureId, TextureOptions};
 
+use crate::{tr, trf};
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Fuente {
     Sans,
@@ -19,9 +21,10 @@ impl Fuente {
 
     pub fn nombre(self) -> String {
         match self {
-            Fuente::Sans => "Sans (tipo Arial)".to_owned(),
-            Fuente::Serif => "Serif (tipo Times)".to_owned(),
-            Fuente::Mono => "Monoespaciada (tipo Courier)".to_owned(),
+            Fuente::Sans => tr!("Sans (tipo Arial)", "Sans (Arial-like)").to_owned(),
+            Fuente::Serif => tr!("Serif (tipo Times)", "Serif (Times-like)").to_owned(),
+            Fuente::Mono => tr!("Monoespaciada (tipo Courier)", "Monospace (Courier-like)")
+                .to_owned(),
             Fuente::Dispositivo(indice) => crate::fuentes::nombre(indice),
         }
     }
@@ -78,8 +81,12 @@ impl Imagen {
     }
 
     pub fn desde_bytes(ctx: &Context, bytes: &[u8]) -> Result<Self, String> {
-        let imagen = image::load_from_memory(bytes)
-            .map_err(|_| "No se pudo leer la imagen. Usa PNG o JPG.".to_owned())?;
+        let imagen = image::load_from_memory(bytes).map_err(|_| {
+            trf!(
+                "No se pudo leer la imagen. Usa PNG o JPG.",
+                "Could not read the image. Use PNG or JPG."
+            )
+        })?;
         let rgba = imagen.to_rgba8();
         let (ancho, alto) = rgba.dimensions();
         Ok(Self::desde_rgba(
@@ -192,25 +199,151 @@ impl Herramienta {
 
     pub fn nombre(self) -> &'static str {
         match self {
-            Herramienta::Seleccionar => "Seleccionar",
-            Herramienta::EditarTexto => "Editar texto",
-            Herramienta::Texto => "Texto",
-            Herramienta::Imagen => "Imagen",
-            Herramienta::Firma => "Firma",
+            Herramienta::Seleccionar => tr!("Seleccionar", "Select"),
+            Herramienta::EditarTexto => tr!("Editar texto", "Edit text"),
+            Herramienta::Texto => tr!("Texto", "Text"),
+            Herramienta::Imagen => tr!("Imagen", "Image"),
+            Herramienta::Firma => tr!("Firma", "Signature"),
         }
     }
 
     pub fn descripcion(self) -> &'static str {
         match self {
-            Herramienta::Seleccionar => "Revisa el documento, mueve elementos y cámbialos en Propiedades.",
-            Herramienta::EditarTexto => {
-                "Pulsa una línea resaltada para reescribirla. El original queda tapado, pero sigue dentro del archivo: no sirve para ocultar datos sensibles."
-            }
-            Herramienta::Texto => "Pulsa en la página para añadir texto nuevo.",
-            Herramienta::Imagen => "Pulsa en la página para colocar una imagen PNG o JPG.",
-            Herramienta::Firma => "Pulsa en la página para dibujar y colocar tu firma.",
+            Herramienta::Seleccionar => tr!(
+                "Revisa el documento, mueve elementos y cámbialos en Propiedades.",
+                "Review the document, move elements and change them in Properties."
+            ),
+            Herramienta::EditarTexto => tr!(
+                "Pulsa una línea resaltada para reescribirla. El original queda tapado, pero sigue dentro del archivo: no sirve para ocultar datos sensibles.",
+                "Click a highlighted line to rewrite it. The original is covered, but it is still inside the file: this is not a way to hide sensitive data."
+            ),
+            Herramienta::Texto => tr!(
+                "Pulsa en la página para añadir texto nuevo.",
+                "Click on the page to add new text."
+            ),
+            Herramienta::Imagen => tr!(
+                "Pulsa en la página para colocar una imagen PNG o JPG.",
+                "Click on the page to place a PNG or JPG image."
+            ),
+            Herramienta::Firma => tr!(
+                "Pulsa en la página para dibujar y colocar tu firma.",
+                "Click on the page to draw and place your signature."
+            ),
         }
     }
+}
+
+/// Esquina de una imagen que se arrastra para cambiar su tamano.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Esquina {
+    InferiorIzquierda,
+    SuperiorIzquierda,
+    SuperiorDerecha,
+    InferiorDerecha,
+}
+
+impl Esquina {
+    pub const TODAS: [Esquina; 4] = [
+        Esquina::InferiorIzquierda,
+        Esquina::SuperiorIzquierda,
+        Esquina::SuperiorDerecha,
+        Esquina::InferiorDerecha,
+    ];
+
+    /// Punto de la esquina en coordenadas PDF: `(x, y)` es la esquina inferior
+    /// izquierda de la caja y `(x + ancho, y + alto)` la superior derecha.
+    pub fn punto(self, x: f32, y: f32, ancho: f32, alto: f32) -> (f32, f32) {
+        match self {
+            Esquina::InferiorIzquierda => (x, y),
+            Esquina::SuperiorIzquierda => (x, y + alto),
+            Esquina::SuperiorDerecha => (x + ancho, y + alto),
+            Esquina::InferiorDerecha => (x + ancho, y),
+        }
+    }
+
+    /// Esquina opuesta: queda fija mientras se arrastra la otra.
+    pub fn opuesta(self) -> Esquina {
+        match self {
+            Esquina::InferiorIzquierda => Esquina::SuperiorDerecha,
+            Esquina::SuperiorIzquierda => Esquina::InferiorDerecha,
+            Esquina::SuperiorDerecha => Esquina::InferiorIzquierda,
+            Esquina::InferiorDerecha => Esquina::SuperiorIzquierda,
+        }
+    }
+}
+
+/// Lado minimo de una imagen al redimensionarla, en puntos PDF.
+pub const MIN_IMAGEN: f32 = 12.0;
+
+/// Calcula la nueva caja `(x, y, ancho, alto)` de una imagen al arrastrar una
+/// esquina hasta `(puntero_x, puntero_y)`, conservando la proporcion original.
+/// La esquina opuesta queda fija.
+pub fn redimensionar_proporcional(
+    x: f32,
+    y: f32,
+    ancho: f32,
+    alto: f32,
+    esquina: Esquina,
+    puntero_x: f32,
+    puntero_y: f32,
+) -> (f32, f32, f32, f32) {
+    if ancho <= 0.0 || alto <= 0.0 {
+        return (x, y, ancho, alto);
+    }
+    let (ox, oy) = esquina.punto(x, y, ancho, alto);
+    let (ax, ay) = esquina.opuesta().punto(x, y, ancho, alto);
+    let dx = ox - ax;
+    let dy = oy - ay;
+    let largo2 = dx * dx + dy * dy;
+    if largo2 <= 0.0 {
+        return (x, y, ancho, alto);
+    }
+    let minimo = (MIN_IMAGEN / ancho.min(alto)).max(0.01);
+    let escala = (((puntero_x - ax) * dx + (puntero_y - ay) * dy) / largo2).clamp(minimo, 100.0);
+    let nuevo_ancho = ancho * escala;
+    let nuevo_alto = alto * escala;
+    let (nx, ny) = match esquina {
+        Esquina::InferiorIzquierda => (ax - nuevo_ancho, ay - nuevo_alto),
+        Esquina::SuperiorIzquierda => (ax - nuevo_ancho, ay),
+        Esquina::SuperiorDerecha => (ax, ay),
+        Esquina::InferiorDerecha => (ax, ay - nuevo_alto),
+    };
+    (nx, ny, nuevo_ancho, nuevo_alto)
+}
+
+/// Calcula la nueva caja `(x, y, ancho, alto)` de una imagen al arrastrar una
+/// esquina hasta `(puntero_x, puntero_y)`, sin conservar la proporcion:
+/// ancho y alto cambian de forma independiente. La esquina opuesta queda fija.
+pub fn redimensionar_libre(
+    x: f32,
+    y: f32,
+    ancho: f32,
+    alto: f32,
+    esquina: Esquina,
+    puntero_x: f32,
+    puntero_y: f32,
+) -> (f32, f32, f32, f32) {
+    if ancho <= 0.0 || alto <= 0.0 {
+        return (x, y, ancho, alto);
+    }
+    let (ax, ay) = esquina.opuesta().punto(x, y, ancho, alto);
+    let nuevo_ancho = match esquina {
+        Esquina::InferiorIzquierda | Esquina::SuperiorIzquierda => ax - puntero_x,
+        Esquina::SuperiorDerecha | Esquina::InferiorDerecha => puntero_x - ax,
+    }
+    .clamp(MIN_IMAGEN, ancho * 100.0);
+    let nuevo_alto = match esquina {
+        Esquina::InferiorIzquierda | Esquina::InferiorDerecha => ay - puntero_y,
+        Esquina::SuperiorIzquierda | Esquina::SuperiorDerecha => puntero_y - ay,
+    }
+    .clamp(MIN_IMAGEN, alto * 100.0);
+    let (nx, ny) = match esquina {
+        Esquina::InferiorIzquierda => (ax - nuevo_ancho, ay - nuevo_alto),
+        Esquina::SuperiorIzquierda => (ax - nuevo_ancho, ay),
+        Esquina::SuperiorDerecha => (ax, ay),
+        Esquina::InferiorDerecha => (ax, ay - nuevo_alto),
+    };
+    (nx, ny, nuevo_ancho, nuevo_alto)
 }
 
 /// Editor con historial de deshacer y rehacer.
@@ -294,6 +427,30 @@ impl Editor {
         if let Some(el) = self.elementos.iter_mut().find(|e| e.id == id) {
             el.x = x;
             el.y = y;
+        }
+    }
+
+    /// Cambia la posicion y el tamano de una imagen sin guardar historial
+    /// (para redimensionarla arrastrando una esquina).
+    pub fn redimensionar_sin_registrar(
+        &mut self,
+        id: u64,
+        x: f32,
+        y: f32,
+        ancho: f32,
+        alto: f32,
+    ) {
+        if let Some(el) = self.elementos.iter_mut().find(|e| e.id == id)
+            && let Contenido::Imagen {
+                ancho: a,
+                alto: h,
+                ..
+            } = &mut el.contenido
+        {
+            el.x = x;
+            el.y = y;
+            *a = ancho;
+            *h = alto;
         }
     }
 
@@ -533,6 +690,109 @@ mod pruebas {
     fn firma_en_blanco_no_genera_imagen() {
         let firma = Firma::default();
         assert!(firma.rasterizar(384.0, 150.0, 768, 300, 5.0, [0, 0, 0]).is_none());
+    }
+
+    #[test]
+    fn redimensionar_imagen_conserva_la_proporcion() {
+        let (x, y, w, h) = redimensionar_proporcional(
+            100.0,
+            100.0,
+            160.0,
+            80.0,
+            Esquina::SuperiorDerecha,
+            300.0,
+            170.0,
+        );
+        assert!((x - 100.0).abs() < 0.001);
+        assert!((y - 100.0).abs() < 0.001);
+        assert!((w - 188.0).abs() < 0.001);
+        assert!((h - 94.0).abs() < 0.001);
+        assert!((w / h - 2.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn redimensionar_imagen_deja_fija_la_esquina_opuesta() {
+        let (x, y, w, h) = redimensionar_proporcional(
+            100.0,
+            100.0,
+            160.0,
+            80.0,
+            Esquina::InferiorIzquierda,
+            80.0,
+            40.0,
+        );
+        // La esquina superior derecha sigue en (260, 180).
+        assert!((x + w - 260.0).abs() < 0.001);
+        assert!((y + h - 180.0).abs() < 0.001);
+        assert!((w / h - 2.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn redimensionar_imagen_respeta_el_tamano_minimo() {
+        let (_, _, w, h) = redimensionar_proporcional(
+            100.0,
+            100.0,
+            160.0,
+            80.0,
+            Esquina::SuperiorDerecha,
+            100.0,
+            100.0,
+        );
+        assert!(w >= MIN_IMAGEN - 0.001);
+        assert!(h >= MIN_IMAGEN - 0.001);
+        assert!((w / h - 2.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn redimensionar_libre_cambia_ancho_y_alto_por_separado() {
+        let (x, y, w, h) = redimensionar_libre(
+            100.0,
+            100.0,
+            160.0,
+            80.0,
+            Esquina::SuperiorDerecha,
+            350.0,
+            250.0,
+        );
+        assert!((x - 100.0).abs() < 0.001);
+        assert!((y - 100.0).abs() < 0.001);
+        assert!((w - 250.0).abs() < 0.001);
+        assert!((h - 150.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn redimensionar_libre_deja_fija_la_esquina_opuesta() {
+        let (x, y, w, h) = redimensionar_libre(
+            100.0,
+            100.0,
+            160.0,
+            80.0,
+            Esquina::InferiorIzquierda,
+            70.0,
+            60.0,
+        );
+        // La esquina superior derecha sigue en (260, 180).
+        assert!((x + w - 260.0).abs() < 0.001);
+        assert!((y + h - 180.0).abs() < 0.001);
+        assert!((x - 70.0).abs() < 0.001);
+        assert!((y - 60.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn redimensionar_libre_respeta_el_tamano_minimo() {
+        let (x, y, w, h) = redimensionar_libre(
+            100.0,
+            100.0,
+            160.0,
+            80.0,
+            Esquina::SuperiorDerecha,
+            50.0,
+            50.0,
+        );
+        assert!((x - 100.0).abs() < 0.001);
+        assert!((y - 100.0).abs() < 0.001);
+        assert!((w - MIN_IMAGEN).abs() < 0.001);
+        assert!((h - MIN_IMAGEN).abs() < 0.001);
     }
 
     #[test]
