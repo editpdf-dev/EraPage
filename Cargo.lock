@@ -1074,7 +1074,7 @@ dependencies = [
 
 [[package]]
 name = "editpdf"
-version = "1.4.1"
+version = "1.4.2"
 dependencies = [
  "cargo-packager-updater",
  "chrono",

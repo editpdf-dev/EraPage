@@ -20,6 +20,15 @@ impl NotasVersion {
 
 pub const NOTAS: &[NotasVersion] = &[
     NotasVersion {
+        version: "1.4.2",
+        cambios: &[
+            "Arreglo de errores.",
+        ],
+        cambios_en: &[
+            "Bug fixes.",
+        ],
+    },
+    NotasVersion {
         version: "1.4.1",
         cambios: &[
             "Icono nuevo de EraPage en el ejecutable y en el instalador. El acceso directo, el archivo .exe y «Aplicaciones instaladas» ya muestran el icono del programa.",

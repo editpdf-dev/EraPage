@@ -135,6 +135,14 @@ pub struct Elemento {
     pub contenido: Contenido,
 }
 
+/// Lineas de un texto. Quita el retorno de carro de los saltos de linea de Windows.
+pub fn lineas_de_texto(texto: &str) -> Vec<&str> {
+    texto
+        .split('\n')
+        .map(|linea| linea.strip_suffix('\r').unwrap_or(linea))
+        .collect()
+}
+
 impl Elemento {
     /// Caja envolvente en puntos PDF: (min_x, min_y, max_x, max_y).
     pub fn caja(&self) -> (f32, f32, f32, f32) {
@@ -146,7 +154,7 @@ impl Elemento {
                 ..
             } => {
                 let tamano = tamano.max(1.0);
-                let lineas: Vec<&str> = texto.split('\n').collect();
+                let lineas = lineas_de_texto(texto);
                 let n = lineas.len().max(1) as f32;
                 let ancho = lineas
                     .iter()
@@ -355,6 +363,8 @@ pub struct Editor {
     siguiente_id: u64,
     pasado: Vec<Vec<Elemento>>,
     futuro: Vec<Vec<Elemento>>,
+    /// Posicion en el historial del ultimo estado guardado; None si ya no se puede volver a el.
+    limpio: Option<usize>,
 }
 
 impl Default for Editor {
@@ -367,6 +377,7 @@ impl Default for Editor {
             siguiente_id: 1,
             pasado: Vec::new(),
             futuro: Vec::new(),
+            limpio: Some(0),
         }
     }
 }
@@ -380,12 +391,28 @@ impl Editor {
 
     /// Guarda una copia del estado actual antes de un cambio.
     pub fn registrar(&mut self) {
+        let posicion = self.pasado.len();
+        // Si el estado guardado estaba en el futuro que se descarta, ya no se puede volver a el.
+        if self.limpio.is_some_and(|marca| marca > posicion) {
+            self.limpio = None;
+        }
         self.pasado.push(self.elementos.clone());
         if self.pasado.len() > MAX_HISTORIAL {
             self.pasado.remove(0);
+            self.limpio = match self.limpio {
+                Some(0) => None,
+                Some(marca) => Some(marca - 1),
+                None => None,
+            };
         }
         self.futuro.clear();
-        self.modificado = true;
+        self.modificado = self.limpio != Some(self.pasado.len());
+    }
+
+    /// Anota que el estado actual ya esta guardado en disco.
+    pub fn marcar_guardado(&mut self) {
+        self.limpio = Some(self.pasado.len());
+        self.modificado = false;
     }
 
     pub fn agregar(&mut self, pagina: usize, x: f32, y: f32, contenido: Contenido) -> u64 {
@@ -460,7 +487,7 @@ impl Editor {
         };
         self.futuro.push(std::mem::replace(&mut self.elementos, previo));
         self.seleccionado = None;
-        self.modificado = true;
+        self.modificado = self.limpio != Some(self.pasado.len());
         true
     }
 
@@ -470,7 +497,7 @@ impl Editor {
         };
         self.pasado.push(std::mem::replace(&mut self.elementos, siguiente));
         self.seleccionado = None;
-        self.modificado = true;
+        self.modificado = self.limpio != Some(self.pasado.len());
         true
     }
 
@@ -793,6 +820,57 @@ mod pruebas {
         assert!((y - 100.0).abs() < 0.001);
         assert!((w - MIN_IMAGEN).abs() < 0.001);
         assert!((h - MIN_IMAGEN).abs() < 0.001);
+    }
+
+    #[test]
+    fn deshacer_varios_cambios_actualiza_el_estado_guardado() {
+        let mut editor = Editor::default();
+        assert!(!editor.modificado);
+        let a = editor.agregar(0, 10.0, 20.0, texto("A"));
+        let b = editor.agregar(0, 30.0, 40.0, texto("B"));
+        editor.cambiar(a, |el| el.x = 50.0);
+        assert!(editor.modificado);
+
+        // Sin guardar: deshacer los tres cambios vuelve al documento inicial sin cambios.
+        assert!(editor.deshacer());
+        assert_eq!(editor.elemento(a).map(|e| e.x), Some(10.0));
+        assert!(editor.modificado);
+        assert!(editor.deshacer());
+        assert_eq!(editor.elementos.len(), 1);
+        assert!(editor.deshacer());
+        assert!(editor.elementos.is_empty());
+        assert!(!editor.modificado, "al volver al estado inicial no hay cambios");
+
+        // Rehacer hasta el estado con cambios y guardarlo.
+        assert!(editor.rehacer());
+        assert!(editor.rehacer());
+        assert!(editor.rehacer());
+        assert_eq!(editor.elemento(b).map(|e| e.y), Some(40.0));
+        assert_eq!(editor.elemento(a).map(|e| e.x), Some(50.0));
+        assert!(editor.modificado);
+        editor.marcar_guardado();
+        assert!(!editor.modificado);
+
+        // Despues de guardar, deshacer hasta el estado inicial si es un cambio pendiente.
+        assert!(editor.deshacer());
+        assert!(editor.deshacer());
+        assert!(editor.deshacer());
+        assert!(editor.elementos.is_empty());
+        assert!(editor.modificado, "el archivo guardado tiene los cambios");
+
+        // Rehacer hasta el estado guardado deja de tener cambios pendientes.
+        assert!(editor.rehacer());
+        assert!(editor.rehacer());
+        assert!(editor.rehacer());
+        assert!(!editor.modificado);
+
+        // Una rama nueva tras deshacer descarta el estado guardado: sigue habiendo cambios.
+        assert!(editor.deshacer());
+        assert!(editor.modificado);
+        editor.cambiar(b, |el| el.y = 99.0);
+        assert!(editor.modificado, "la rama nueva no es el estado guardado");
+        assert!(editor.deshacer());
+        assert!(editor.modificado);
     }
 
     #[test]

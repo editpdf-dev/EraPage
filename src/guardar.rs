@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 
 use crate::edicion::{Contenido, Elemento, Fuente, Tapa};
+use crate::paginas;
 use crate::{tr, trf};
 
 pub fn exportar(original: &[u8], elementos: &[Elemento]) -> Result<Vec<u8>, String> {
@@ -29,7 +30,7 @@ pub fn exportar(original: &[u8], elementos: &[Elemento]) -> Result<Vec<u8>, Stri
             let datos = crate::fuentes::datos(*indice)?;
             let cara = abrir_cara(&datos)?;
             let usos = glifos.entry(*indice).or_default();
-            for c in texto.chars().filter(|c| *c != '\n') {
+            for c in texto.chars().filter(|c| !matches!(c, '\n' | '\r')) {
                 usos.entry(glifo(&cara, c)).or_insert(c);
             }
         }
@@ -86,7 +87,7 @@ pub fn exportar(original: &[u8], elementos: &[Elemento]) -> Result<Vec<u8>, Stri
                     let r = color[0] as f32 / 255.0;
                     let g = color[1] as f32 / 255.0;
                     let b = color[2] as f32 / 255.0;
-                    for (i, linea) in texto.split('\n').enumerate() {
+                    for (i, linea) in crate::edicion::lineas_de_texto(texto).into_iter().enumerate() {
                         let y = el.y - i as f32 * tamano * 1.15;
                         contenido.extend_from_slice(
                             format!(
@@ -130,6 +131,32 @@ pub fn exportar(original: &[u8], elementos: &[Elemento]) -> Result<Vec<u8>, Stri
         }
         if contenido.is_empty() {
             continue;
+        }
+        // En paginas giradas, los elementos se guardan en coordenadas visibles:
+        // se pasan a las coordenadas sin girar del contenido con una matriz.
+        let (ancho_pagina, alto_pagina, rotacion) = paginas::tamano_y_rotacion_pagina(&doc, page_id)
+            .map_err(|e| {
+                trf!(
+                    "No se pudieron leer las medidas de la página {numero}: {e}",
+                    "Could not read the measurements of page {numero}: {e}"
+                )
+            })?;
+        if rotacion != 0 {
+            let mut con_giro = Vec::with_capacity(contenido.len() + 64);
+            match rotacion {
+                90 => con_giro.extend_from_slice(
+                    format!("q 0 1 -1 0 {ancho_pagina:.2} 0 cm\n").as_bytes(),
+                ),
+                180 => con_giro.extend_from_slice(
+                    format!("q -1 0 0 -1 {ancho_pagina:.2} {alto_pagina:.2} cm\n").as_bytes(),
+                ),
+                _ => con_giro.extend_from_slice(
+                    format!("q 0 -1 1 0 0 {alto_pagina:.2} cm\n").as_bytes(),
+                ),
+            }
+            con_giro.extend_from_slice(&contenido);
+            con_giro.extend_from_slice(b"Q\n");
+            contenido = con_giro;
         }
 
         let contenido_id = doc.add_object(Stream::new(Dictionary::new(), contenido));
@@ -187,21 +214,33 @@ pub fn exportar(original: &[u8], elementos: &[Elemento]) -> Result<Vec<u8>, Stri
             recursos.set("XObject", Object::Dictionary(xobjetos));
         }
 
-        let pagina = doc
-            .get_dictionary_mut(page_id)
-            .map_err(|e| trf!("No se pudo modificar la página {numero}: {e}", "Could not modify page {numero}: {e}"))?;
-        let nuevo_contenido = match pagina.get(b"Contents").ok() {
+        // Si /Contents es una referencia a un arreglo, se copian sus elementos.
+        let actual = doc
+            .get_dictionary(page_id)
+            .map_err(|e| trf!("No se pudo modificar la página {numero}: {e}", "Could not modify page {numero}: {e}"))?
+            .get(b"Contents")
+            .ok()
+            .cloned();
+        let nuevo_contenido = match actual {
             Some(Object::Array(actual)) => {
-                let mut lista = actual.clone();
+                let mut lista = actual;
                 lista.push(Object::Reference(contenido_id));
                 lista
             }
-            Some(Object::Reference(r)) => {
-                vec![Object::Reference(*r), Object::Reference(contenido_id)]
-            }
-            Some(otro) => vec![otro.clone(), Object::Reference(contenido_id)],
+            Some(Object::Reference(r)) => match doc.get_object(r) {
+                Ok(Object::Array(actual)) => {
+                    let mut lista = actual.clone();
+                    lista.push(Object::Reference(contenido_id));
+                    lista
+                }
+                _ => vec![Object::Reference(r), Object::Reference(contenido_id)],
+            },
+            Some(otro) => vec![otro, Object::Reference(contenido_id)],
             None => vec![Object::Reference(contenido_id)],
         };
+        let pagina = doc
+            .get_dictionary_mut(page_id)
+            .map_err(|e| trf!("No se pudo modificar la página {numero}: {e}", "Could not modify page {numero}: {e}"))?;
         pagina.set("Contents", Object::Array(nuevo_contenido));
         pagina.set("Resources", Object::Dictionary(recursos));
     }
@@ -719,6 +758,145 @@ mod pruebas {
         let base = pdf_de_prueba();
         let salida = exportar(&base, &[]).expect("exportar");
         assert_eq!(salida, base);
+    }
+
+    #[test]
+    fn texto_con_saltos_de_linea_de_windows_se_guarda_sin_interrogantes() {
+        let elementos = vec![Elemento {
+            id: 1,
+            pagina: 0,
+            x: 30.0,
+            y: 120.0,
+            contenido: Contenido::Texto {
+                texto: "Hola\r\nmundo".to_owned(),
+                tamano: 14.0,
+                color: [0, 0, 0],
+                fuente: Fuente::Sans,
+                negrita: false,
+                tapa: None,
+            },
+        }];
+        let salida = exportar(&pdf_de_prueba(), &elementos).expect("exportar");
+        let ruta = std::env::temp_dir().join("editpdf-prueba-crlf.pdf");
+        std::fs::write(&ruta, &salida).expect("escribir");
+        let visor = Visor::abrir(&ruta).expect("abrir");
+        let lineas = visor.lineas_texto(0);
+        assert!(lineas.iter().any(|l| l.texto == "Hola"), "{lineas:?}");
+        assert!(lineas.iter().any(|l| l.texto == "mundo"), "{lineas:?}");
+        assert!(
+            lineas.iter().all(|l| !l.texto.contains('?')),
+            "el retorno de carro no debe salir como ?: {lineas:?}"
+        );
+        let _ = std::fs::remove_file(&ruta);
+    }
+
+    #[test]
+    fn conserva_el_contenido_en_un_arreglo_indirecto() {
+        use lopdf::dictionary;
+        let mut doc = Document::with_version("1.4");
+        let pages_id = doc.new_object_id();
+        let font_id = doc.add_object(dictionary! {
+            "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica", "Encoding" => "WinAnsiEncoding",
+        });
+        let contenido = "BT /F1 12 Tf 30 150 Td (Original) Tj ET\n";
+        let stream_id = doc.add_object(Stream::new(Dictionary::new(), contenido.as_bytes().to_vec()));
+        let array_id = doc.add_object(Object::Array(vec![Object::Reference(stream_id)]));
+        let recursos_id = doc.add_object(dictionary! { "Font" => dictionary! { "F1" => font_id } });
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page", "Parent" => pages_id, "Contents" => Object::Reference(array_id),
+            "Resources" => recursos_id, "MediaBox" => vec![0.into(), 0.into(), 300.into(), 200.into()],
+        });
+        doc.objects.insert(pages_id, Object::Dictionary(dictionary! {
+            "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1,
+        }));
+        let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", catalog_id);
+        let mut base = Vec::new();
+        doc.save_to(&mut base).expect("guardar");
+
+        let elementos = vec![Elemento {
+            id: 1,
+            pagina: 0,
+            x: 30.0,
+            y: 100.0,
+            contenido: Contenido::Texto {
+                texto: "Nuevo".to_owned(),
+                tamano: 12.0,
+                color: [0, 0, 0],
+                fuente: Fuente::Sans,
+                negrita: false,
+                tapa: None,
+            },
+        }];
+        let salida = exportar(&base, &elementos).expect("exportar");
+        let ruta = std::env::temp_dir().join("editpdf-prueba-contenido-indirecto.pdf");
+        std::fs::write(&ruta, &salida).expect("escribir");
+        let visor = Visor::abrir(&ruta).expect("abrir");
+        let lineas = visor.lineas_texto(0);
+        assert!(lineas.iter().any(|l| l.texto == "Original"), "{lineas:?}");
+        assert!(lineas.iter().any(|l| l.texto == "Nuevo"), "{lineas:?}");
+        let doc = Document::load_mem(&salida).expect("leer");
+        let pagina = doc
+            .get_dictionary(*doc.get_pages().get(&1).expect("pagina"))
+            .expect("pagina");
+        let contenidos = pagina
+            .get(b"Contents")
+            .expect("Contents")
+            .as_array()
+            .expect("arreglo");
+        assert!(
+            contenidos.iter().all(|o| o.as_reference().is_ok()),
+            "Contents no debe tener arreglos anidados: {contenidos:?}"
+        );
+        let _ = std::fs::remove_file(&ruta);
+    }
+
+    #[test]
+    fn exporta_en_pagina_girada_en_su_posicion_visible() {
+        use lopdf::dictionary;
+        let mut doc = Document::with_version("1.4");
+        let pages_id = doc.new_object_id();
+        let contenido_id = doc.add_object(Stream::new(Dictionary::new(), b"".to_vec()));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page", "Parent" => pages_id, "Contents" => contenido_id,
+            "MediaBox" => vec![0.into(), 0.into(), 300.into(), 200.into()],
+            "Rotate" => Object::Integer(90),
+        });
+        doc.objects.insert(pages_id, Object::Dictionary(dictionary! {
+            "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1,
+        }));
+        let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", catalog_id);
+        let mut base = Vec::new();
+        doc.save_to(&mut base).expect("guardar");
+
+        let elementos = vec![Elemento {
+            id: 1,
+            pagina: 0,
+            x: 40.0,
+            y: 200.0,
+            contenido: Contenido::Texto {
+                texto: "Nuevo".to_owned(),
+                tamano: 12.0,
+                color: [0, 0, 0],
+                fuente: Fuente::Sans,
+                negrita: false,
+                tapa: None,
+            },
+        }];
+        let salida = exportar(&base, &elementos).expect("exportar");
+        let ruta = std::env::temp_dir().join("editpdf-prueba-girada-exportada.pdf");
+        std::fs::write(&ruta, &salida).expect("escribir");
+        let visor = Visor::abrir(&ruta).expect("abrir");
+        assert_eq!(visor.dimensiones(0).expect("dims"), (200.0, 300.0));
+        let lineas = visor.lineas_texto(0);
+        assert_eq!(lineas.len(), 1, "{lineas:?}");
+        let l = &lineas[0];
+        assert_eq!(l.texto, "Nuevo");
+        assert!((l.x - 40.0).abs() < 2.0, "x inesperada: {}", l.x);
+        assert!((l.y - 200.0).abs() < 3.0, "y inesperada: {}", l.y);
+        assert!(l.ancho > l.alto, "el texto debe verse horizontal: {l:?}");
+        let _ = std::fs::remove_file(&ruta);
     }
 
     #[test]

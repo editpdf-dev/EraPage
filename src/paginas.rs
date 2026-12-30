@@ -32,7 +32,8 @@ pub fn componer(documentos: &[Vec<u8>], paginas: &[PaginaOrigen]) -> Result<Vec<
 
     // Diccionarios base de cada pagina, ya con sus atributos heredados copiados.
     let mut bases: Vec<Vec<Dictionary>> = Vec::with_capacity(documentos.len());
-    let mut max_id: u32 = 1;
+    // Empieza despues de los ids reservados para el arbol de paginas y el catalogo.
+    let mut max_id: u32 = salida.max_id + 1;
     for (indice, bytes) in documentos.iter().enumerate() {
         let mut doc = Document::load_mem(bytes)
             .map_err(|e| trf!("No se pudo leer el PDF {}: {e}", "Could not read PDF {}: {e}", indice + 1))?;
@@ -123,12 +124,65 @@ fn materializar(doc: &Document, page_id: ObjectId) -> lopdf::Result<Dictionary> 
     let crop = atributo_heredado(doc, page_id, b"CropBox")?.unwrap_or_else(|| media.clone());
     let recursos = atributo_heredado(doc, page_id, b"Resources")?
         .unwrap_or_else(|| Object::Dictionary(Dictionary::new()));
-    let rotacion = atributo_heredado(doc, page_id, b"Rotate")?.unwrap_or(Object::Integer(0));
+    let rotacion = valor_heredado(doc, page_id, b"Rotate")?.unwrap_or(Object::Integer(0));
     pagina.set("MediaBox", media);
     pagina.set("CropBox", crop);
     pagina.set("Resources", recursos);
     pagina.set("Rotate", rotacion);
     Ok(pagina)
+}
+
+/// Valor de un atributo de pagina, heredado si hace falta y sin referencias indirectas.
+pub(crate) fn valor_heredado(
+    doc: &Document,
+    page_id: ObjectId,
+    clave: &[u8],
+) -> lopdf::Result<Option<Object>> {
+    let Some(valor) = atributo_heredado(doc, page_id, clave)? else {
+        return Ok(None);
+    };
+    let (_, objeto) = doc.dereference(&valor)?;
+    Ok(Some(objeto.clone()))
+}
+
+/// Tamano sin girar de la pagina (MediaBox) y su rotacion normalizada a 0, 90, 180 o 270.
+pub(crate) fn tamano_y_rotacion_pagina(
+    doc: &Document,
+    page_id: ObjectId,
+) -> lopdf::Result<(f32, f32, i32)> {
+    let numero = |objeto: &Object| -> Option<f64> {
+        match objeto {
+            Object::Integer(n) => Some(*n as f64),
+            Object::Real(n) => Some(*n),
+            _ => None,
+        }
+    };
+    let media = valor_heredado(doc, page_id, b"MediaBox")?;
+    let valores: Vec<f64> = match media {
+        Some(Object::Array(partes)) => partes.iter().filter_map(numero).collect(),
+        _ => Vec::new(),
+    };
+    let (ancho, alto) = if valores.len() >= 4
+        && valores[2] > valores[0]
+        && valores[3] > valores[1]
+    {
+        (
+            (valores[2] - valores[0]) as f32,
+            (valores[3] - valores[1]) as f32,
+        )
+    } else {
+        (612.0, 792.0)
+    };
+    let rotacion = valor_heredado(doc, page_id, b"Rotate")?
+        .and_then(|objeto| objeto.as_i64().ok())
+        .unwrap_or(0);
+    let rotacion = match rotacion.rem_euclid(360) {
+        90 => 90,
+        180 => 180,
+        270 => 270,
+        _ => 0,
+    };
+    Ok((ancho, alto, rotacion))
 }
 
 fn atributo_heredado(doc: &Document, page_id: ObjectId, clave: &[u8]) -> lopdf::Result<Option<Object>> {
@@ -246,6 +300,112 @@ mod pruebas {
         let a = pdf_de_prueba(200, 100, "Uno");
         assert!(componer(&[a], &[]).is_err());
         assert!(componer(&[pdf_de_prueba(100, 100, "x")], &[pag(0, 5, 0)]).is_err());
+    }
+
+    #[test]
+    fn conserva_los_objetos_con_ids_bajos_al_componer() {
+        let mut doc = Document::with_version("1.4");
+        let contenido_id = doc.add_object(lopdf::Stream::new(
+            dictionary! {},
+            b"BT /F1 18 Tf 40 60 Td (Hola) Tj ET\n".to_vec(),
+        ));
+        let font_id = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type1",
+            "BaseFont" => "Helvetica",
+            "Encoding" => "WinAnsiEncoding",
+        });
+        let recursos_id = doc.add_object(dictionary! { "Font" => dictionary! { "F1" => font_id } });
+        let pages_id = doc.new_object_id();
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "Contents" => contenido_id,
+            "Resources" => recursos_id,
+            "MediaBox" => vec![0.into(), 0.into(), 300.into(), 200.into()],
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![page_id.into()],
+                "Count" => 1,
+            }),
+        );
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        doc.trailer.set("Root", catalog_id);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).expect("guardar");
+
+        let resultado = componer(&[bytes], &[pag(0, 0, 0)]).expect("componer");
+        let ruta = std::env::temp_dir().join("editpdf-prueba-ids.pdf");
+        std::fs::write(&ruta, &resultado).expect("escribir");
+        let visor = crate::visor::Visor::abrir(&ruta).expect("abrir");
+        let lineas = visor.lineas_texto(0);
+        assert!(
+            lineas.iter().any(|l| l.texto.contains("Hola")),
+            "el texto original debe seguir en la pagina: {lineas:?}"
+        );
+        // La fuente de la pagina sigue siendo una fuente, no el catalogo nuevo.
+        let doc = Document::load_mem(&resultado).expect("leer");
+        let pagina_id = *doc.get_pages().get(&1).expect("pagina");
+        let (directa, ids) = doc.get_page_resources(pagina_id).expect("recursos");
+        let recursos = directa
+            .cloned()
+            .or_else(|| ids.first().and_then(|id| doc.get_dictionary(*id).ok().cloned()))
+            .unwrap_or_default();
+        let fuente_id = recursos
+            .get(b"Font")
+            .expect("Font")
+            .as_dict()
+            .expect("diccionario de fuentes")
+            .get(b"F1")
+            .expect("F1")
+            .as_reference()
+            .expect("referencia a F1");
+        let fuente = doc.get_dictionary(fuente_id).expect("fuente");
+        assert_eq!(
+            fuente.get(b"BaseFont").expect("BaseFont").as_name().expect("nombre"),
+            b"Helvetica"
+        );
+        let _ = std::fs::remove_file(&ruta);
+    }
+
+    #[test]
+    fn conserva_la_rotacion_indirecta() {
+        let mut doc = Document::with_version("1.4");
+        let contenido_id = doc.add_object(lopdf::Stream::new(dictionary! {}, b"0 0 1 rg 0 0 10 10 re f\n".to_vec()));
+        let rot_id = doc.add_object(Object::Integer(90));
+        let pages_id = doc.new_object_id();
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "Contents" => contenido_id,
+            "MediaBox" => vec![0.into(), 0.into(), 300.into(), 200.into()],
+            "Rotate" => Object::Reference(rot_id),
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![page_id.into()],
+                "Count" => 1,
+            }),
+        );
+        let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", catalog_id);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).expect("guardar");
+
+        let resultado = componer(&[bytes], &[pag(0, 0, 0)]).expect("componer");
+        let ruta = std::env::temp_dir().join("editpdf-prueba-rot.pdf");
+        std::fs::write(&ruta, &resultado).expect("escribir");
+        let visor = crate::visor::Visor::abrir(&ruta).expect("abrir");
+        assert_eq!(visor.dimensiones(0).expect("dims"), (200.0, 300.0));
+        let _ = std::fs::remove_file(&ruta);
     }
 
     #[test]

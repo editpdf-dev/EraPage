@@ -2,6 +2,10 @@
 
 Cambios breves de cada versión de EraPage, de la más nueva a la más vieja.
 
+## Versión 1.4.2
+
+- Arreglo de errores.
+
 ## Versión 1.4.1
 
 - Icono nuevo de EraPage en el ejecutable y en el instalador. El acceso directo, el archivo .exe y «Aplicaciones instaladas» ya muestran el icono del programa tras instalar o actualizar.

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use eframe::egui::{ColorImage, Context, TextureHandle, TextureId, TextureOptions};
-use pdfium_render::prelude::{PdfColor, PdfDocument, PdfRenderConfig, Pdfium};
+use pdfium_render::prelude::{PdfColor, PdfDocument, PdfPageRenderRotation, PdfRenderConfig, Pdfium};
 use crate::{tr, trf};
 
 pub const ZOOM_MIN: f32 = 0.25;
@@ -191,6 +191,18 @@ impl Visor {
         let Ok(texto) = pagina.text() else {
             return Vec::new();
         };
+        let rotacion = match pagina.rotation() {
+            Ok(PdfPageRenderRotation::Degrees90) => 90,
+            Ok(PdfPageRenderRotation::Degrees180) => 180,
+            Ok(PdfPageRenderRotation::Degrees270) => 270,
+            _ => 0,
+        };
+        let (ancho_visible, alto_visible) = (pagina.width().value, pagina.height().value);
+        let (ancho_pagina, alto_pagina) = if rotacion == 90 || rotacion == 270 {
+            (alto_visible, ancho_visible)
+        } else {
+            (ancho_visible, alto_visible)
+        };
         let mut lineas = Vec::new();
         for segmento in texto.segments().iter() {
             let contenido = segmento.text().trim().to_owned();
@@ -207,6 +219,8 @@ impl Visor {
             if ancho < 1.0 || alto < 1.0 {
                 continue;
             }
+            let (x, y, ancho, alto) =
+                rect_visible(x, y, ancho, alto, rotacion, ancho_pagina, alto_pagina);
             // Tamano de fuente real de la linea, si PDFium lo conoce.
             let tamano = segmento
                 .chars()
@@ -281,6 +295,29 @@ impl Visor {
 
     pub fn porcentaje(&self) -> u32 {
         (self.zoom * 100.0).round().max(1.0) as u32
+    }
+}
+
+/// Pasa una caja de coordenadas del PDF (sin girar) a las coordenadas de la pagina tal como se ve.
+fn rect_visible(
+    x: f32,
+    y: f32,
+    ancho: f32,
+    alto: f32,
+    rotacion: i32,
+    ancho_pagina: f32,
+    alto_pagina: f32,
+) -> (f32, f32, f32, f32) {
+    match rotacion {
+        90 => (y, ancho_pagina - (x + ancho), alto, ancho),
+        180 => (
+            ancho_pagina - (x + ancho),
+            alto_pagina - (y + alto),
+            ancho,
+            alto,
+        ),
+        270 => (alto_pagina - (y + alto), x, alto, ancho),
+        _ => (x, y, ancho, alto),
     }
 }
 
@@ -385,6 +422,53 @@ mod pruebas {
             "el tamano debe ser 24 pt, es {}",
             lineas[0].tamano
         );
+        let _ = std::fs::remove_file(&ruta);
+    }
+
+    #[test]
+    fn caja_visible_para_cada_rotacion() {
+        assert_eq!(rect_visible(30.0, 150.0, 20.0, 10.0, 0, 300.0, 200.0), (30.0, 150.0, 20.0, 10.0));
+        assert_eq!(rect_visible(30.0, 150.0, 20.0, 10.0, 90, 300.0, 200.0), (150.0, 250.0, 10.0, 20.0));
+        assert_eq!(rect_visible(30.0, 150.0, 20.0, 10.0, 180, 300.0, 200.0), (250.0, 40.0, 20.0, 10.0));
+        assert_eq!(rect_visible(30.0, 150.0, 20.0, 10.0, 270, 300.0, 200.0), (40.0, 30.0, 10.0, 20.0));
+    }
+
+    #[test]
+    fn lineas_en_pagina_girada_usan_coordenadas_visibles() {
+        use lopdf::{Dictionary, Document, Object, Stream, dictionary};
+        let mut doc = Document::with_version("1.4");
+        let pages_id = doc.new_object_id();
+        let font_id = doc.add_object(dictionary! {
+            "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica", "Encoding" => "WinAnsiEncoding",
+        });
+        let contenido = "BT /F1 12 Tf 1 0 0 1 30 150 Tm (Hola) Tj ET\n";
+        let contenido_id = doc.add_object(Stream::new(Dictionary::new(), contenido.as_bytes().to_vec()));
+        let recursos_id = doc.add_object(dictionary! { "Font" => dictionary! { "F1" => font_id } });
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page", "Parent" => pages_id, "Contents" => contenido_id,
+            "Resources" => recursos_id, "MediaBox" => vec![0.into(), 0.into(), 300.into(), 200.into()],
+            "Rotate" => Object::Integer(90),
+        });
+        doc.objects.insert(pages_id, Object::Dictionary(dictionary! {
+            "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1,
+        }));
+        let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", catalog_id);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).expect("guardar");
+        let ruta = std::env::temp_dir().join("editpdf-prueba-girada.pdf");
+        std::fs::write(&ruta, &bytes).expect("escribir");
+        let visor = Visor::abrir(&ruta).expect("abrir");
+        assert_eq!(visor.dimensiones(0).expect("dims"), (200.0, 300.0));
+        let lineas = visor.lineas_texto(0);
+        assert_eq!(lineas.len(), 1);
+        let l = &lineas[0];
+        assert_eq!(l.texto, "Hola");
+        // Texto horizontal en el contenido, girado 90 grados: caja vertical a la derecha.
+        assert!((l.x - 149.868).abs() < 0.5, "x inesperada: {}", l.x);
+        assert!((l.y - 245.832).abs() < 0.5, "y inesperada: {}", l.y);
+        assert!((l.ancho - 8.724).abs() < 0.5, "ancho inesperado: {}", l.ancho);
+        assert!((l.alto - 23.208).abs() < 0.5, "alto inesperado: {}", l.alto);
         let _ = std::fs::remove_file(&ruta);
     }
 

@@ -767,7 +767,7 @@ impl App {
     fn escribir(visor: &mut Visor, editor: &mut Editor) -> Result<PathBuf, String> {
         let bytes = guardar::exportar(&visor.bytes, &editor.elementos)?;
         let respaldo = guardar::escribir_con_respaldo(&visor.ruta, &bytes)?;
-        editor.modificado = false;
+        editor.marcar_guardado();
         visor.tamano = bytes.len() as u64;
         Ok(respaldo)
     }
@@ -830,7 +830,7 @@ impl App {
             Ok(bytes) => match std::fs::write(&ruta, bytes) {
                 Ok(()) => {
                     self.recordar(&ruta);
-                    self.editor.modificado = false;
+                    self.editor.marcar_guardado();
                     self.aviso = Some(trf!("PDF guardado en {}.", "PDF saved to {}.", ruta.display()));
                     true
                 }
@@ -901,8 +901,8 @@ impl App {
 
         let (deshacer, rehacer, eliminar, escape) = ctx.input_mut(|i| {
             (
-                hay_visor && i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z),
-                hay_visor && i.consume_key(egui::Modifiers::COMMAND, egui::Key::Y),
+                hay_visor && !escribiendo && i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z),
+                hay_visor && !escribiendo && i.consume_key(egui::Modifiers::COMMAND, egui::Key::Y),
                 hay_visor && !escribiendo && i.consume_key(egui::Modifiers::NONE, egui::Key::Delete),
                 hay_visor && !escribiendo && i.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
             )
@@ -917,9 +917,10 @@ impl App {
             self.editor.eliminar_seleccionado();
         }
         if escape {
-            if self.arrastre.is_some() {
-                self.arrastre = None;
-                self.editor.deshacer();
+            if let Some(arrastre) = self.arrastre.take() {
+                if arrastre.registrado {
+                    self.editor.deshacer();
+                }
             } else {
                 self.editor.seleccionado = None;
             }
@@ -1992,7 +1993,7 @@ impl App {
                     let familia = tema::familia_pdf(*fuente, *negrita);
                     let tam_px = (tamano * mapa.zoom).max(1.0);
                     let color_texto = Color32::from_rgb(color[0], color[1], color[2]);
-                    for (i, linea) in texto.split('\n').enumerate() {
+                    for (i, linea) in crate::edicion::lineas_de_texto(texto).into_iter().enumerate() {
                         if linea.is_empty() {
                             continue;
                         }

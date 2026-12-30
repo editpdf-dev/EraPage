@@ -1,5 +1,6 @@
 //! Herramientas de conversion: imagenes a PDF, PDF a imagenes y comprimir PDF.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use image::codecs::jpeg::JpegEncoder;
@@ -207,7 +208,26 @@ pub fn comprimir_pdf(bytes: &[u8], calidad: u8, lado_max: u32) -> Result<Vec<u8>
     let calidad = calidad.clamp(20, 95);
     let lado_max = lado_max.max(16);
 
+    // Las mascaras (transparencia y recortes) se usan desde otros objetos y no se recomprimen.
+    let mut protegidos: HashSet<ObjectId> = HashSet::new();
+    for objeto in doc.objects.values() {
+        let dict = match objeto {
+            Object::Dictionary(dict) => dict,
+            Object::Stream(stream) => &stream.dict,
+            _ => continue,
+        };
+        if let Ok(Object::Reference(id)) = dict.get(b"SMask") {
+            protegidos.insert(*id);
+        }
+        if let Ok(Object::Reference(id)) = dict.get(b"Mask") {
+            protegidos.insert(*id);
+        }
+    }
+
     for id in ids {
+        if protegidos.contains(&id) {
+            continue;
+        }
         let Some(Object::Stream(stream)) = doc.objects.get(&id) else {
             continue;
         };
@@ -385,6 +405,70 @@ mod pruebas {
 
         let otra_carpeta = carpeta.join("no-existe");
         assert!(pdf_a_imagenes(&pdf, FormatoImagen::Png, 1.0, &otra_carpeta, "doc").is_err());
+    }
+
+    #[test]
+    fn comprimir_no_toca_las_mascaras_suaves() {
+        use lopdf::{Dictionary, Document, Object, Stream, dictionary};
+        let mut doc = Document::with_version("1.4");
+        let (ancho, alto) = (200u32, 200u32);
+        let mut rgb = Vec::with_capacity((ancho * alto * 3) as usize);
+        let mut gris = Vec::with_capacity((ancho * alto) as usize);
+        for y in 0..alto {
+            for x in 0..ancho {
+                let v = x.wrapping_mul(73856093) ^ y.wrapping_mul(19349663) ^ (x * 31 + y * 17);
+                rgb.push((v & 255) as u8);
+                rgb.push(((v >> 8) & 255) as u8);
+                rgb.push(((v >> 16) & 255) as u8);
+                gris.push((v & 255) as u8);
+            }
+        }
+        let mut mascara = Stream::new(dictionary! {
+            "Type" => "XObject", "Subtype" => "Image", "Width" => ancho as i64, "Height" => alto as i64,
+            "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8,
+        }, gris);
+        mascara.compress().expect("comprimir mascara");
+        let mascara_id = doc.add_object(mascara);
+        let mut imagen = Stream::new(dictionary! {
+            "Type" => "XObject", "Subtype" => "Image", "Width" => ancho as i64, "Height" => alto as i64,
+            "ColorSpace" => "DeviceRGB", "BitsPerComponent" => 8,
+            "SMask" => Object::Reference(mascara_id),
+        }, rgb);
+        imagen.compress().expect("comprimir imagen");
+        let imagen_id = doc.add_object(imagen);
+        let contenido_id = doc.add_object(Stream::new(Dictionary::new(), b"q 40 0 0 40 10 10 cm /Im0 Do Q\n".to_vec()));
+        let recursos_id = doc.add_object(dictionary! { "XObject" => dictionary! { "Im0" => imagen_id } });
+        let pages_id = doc.new_object_id();
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page", "Parent" => pages_id, "Contents" => contenido_id,
+            "Resources" => recursos_id, "MediaBox" => vec![0.into(), 0.into(), 120.into(), 120.into()],
+        });
+        doc.objects.insert(pages_id, Object::Dictionary(dictionary! {
+            "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1,
+        }));
+        let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", catalog_id);
+        let mut base = Vec::new();
+        doc.save_to(&mut base).expect("guardar");
+
+        let comprimido = comprimir_pdf(&base, 30, 20).expect("comprimir");
+        let doc = Document::load_mem(&comprimido).expect("leer");
+        let mascara = doc.get_object(mascara_id).expect("mascara").as_stream().expect("stream");
+        assert_eq!(
+            mascara.dict.get(b"ColorSpace").expect("ColorSpace").as_name().expect("nombre"),
+            b"DeviceGray",
+            "la mascara debe seguir en escala de grises"
+        );
+        assert_ne!(
+            mascara.dict.get(b"Filter").expect("Filter").as_name().expect("filtro"),
+            b"DCTDecode",
+            "la mascara no debe pasar a JPEG"
+        );
+        let ruta = std::env::temp_dir().join("editpdf-prueba-smask.pdf");
+        std::fs::write(&ruta, &comprimido).expect("escribir");
+        let visor = crate::visor::Visor::abrir(&ruta).expect("abrir");
+        assert_eq!(visor.paginas, 1);
+        let _ = std::fs::remove_file(&ruta);
     }
 
     #[test]
